@@ -5,10 +5,5 @@
       "maxDuration": 30,
       "includeFiles": "{database/schema.sql,frontend/**}"
     }
-  },
-  "rewrites": [
-    { "source": "/api/:path*", "destination": "/backend/app/main.py" },
-    { "source": "/static/:path*", "destination": "/backend/app/main.py" },
-    { "source": "/(.*)", "destination": "/backend/app/main.py" }
-  ]
+  }
 }
