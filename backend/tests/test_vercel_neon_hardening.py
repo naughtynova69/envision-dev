@@ -238,8 +238,9 @@ def test_serverless_health_and_audit_log_entity_id_and_vercel_json(
     assert item_str.entity_id == "sess_abc123"
     assert item_int.entity_id == 42
 
-    # vercel.json bundles schema.sql and frontend/**
+    # vercel.json bundles schema.sql and frontend/** using a Vercel glob string
     vercel_cfg = json.loads(Path("vercel.json").read_text(encoding="utf-8"))
     fn = vercel_cfg["functions"]["backend/app/main.py"]
+    assert isinstance(fn["includeFiles"], str)
     assert "database/schema.sql" in fn["includeFiles"]
     assert "frontend/**" in fn["includeFiles"]

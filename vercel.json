@@ -3,7 +3,7 @@
   "functions": {
     "backend/app/main.py": {
       "maxDuration": 30,
-      "includeFiles": ["database/schema.sql", "frontend/**"]
+      "includeFiles": "{database/schema.sql,frontend/**}"
     }
   },
   "rewrites": [
