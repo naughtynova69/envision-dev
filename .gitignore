@@ -21,3 +21,5 @@ master-prompt.md
 updated_on_qr_code.md
 SWARM_BLUEPRINT.md
 
+.vercel
+.env*
