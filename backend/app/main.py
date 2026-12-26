@@ -1,32 +1,122 @@
-"""FastAPI application entrypoint for Envision."""
+"""FastAPI application entrypoint and pure-ASGI Edge Shield wiring for Envision."""
 
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import json
+import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
 
 from .cache import CacheService
-from .config import Settings, get_settings
+from .config import Settings, get_settings, is_serverless_runtime
 from .db import Database
-from .rate_limit import APIRateLimitMiddleware, limiter
-from .routers import admin, auth, students, volunteers
-from .seed import seed_demo_data
+from .middleware import ChallengeService, EdgeShieldMiddleware, install_error_handlers
+from .otp import OTPService
+from .rate_limit import APIRateLimitMiddleware, BoundedTokenBucketShield, limiter
+from .routers import admin, auth, live, reset, students, volunteers
+from .security import get_audit_mode_state
+from .seed import seed_defaults, seed_demo_data
+from .services.live_graph import LiveGraphAggregator
+
+logger = logging.getLogger("envision.app")
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = ROOT_DIR / "frontend"
 SCHEMA_PATH = ROOT_DIR / "database" / "schema.sql"
 
+_HTML_PAGE_ROUTES: dict[str, tuple[str, ...]] = {
+    "/": ("index.html",),
+    "/home": ("home.html", "index.html"),
+    "/signup": ("signup.html",),
+    "/student": ("student.html",),
+    "/volunteer": ("volunteer.html",),
+    "/admin": ("admin.html",),
+    "/reset": ("reset.html", "admin.html"),
+}
+
+
+def _resolve_safe_frontend_file(candidates: tuple[str, ...]) -> Path:
+    base_dir = FRONTEND_DIR.resolve()
+    for filename in candidates:
+        candidate = (base_dir / filename).resolve()
+        if base_dir in candidate.parents and candidate.is_file():
+            return candidate
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={"code": "NOT_FOUND", "message": "Requested frontend page was not found"},
+    )
+
 
 def create_app(
     settings: Optional[Settings] = None,
-    seed_on_startup: bool = False,
+    seed_on_startup: Optional[bool] = None,
     enable_rate_limit: bool = True,
 ) -> FastAPI:
+    """Create the FastAPI application with lifespan DB/cache/live-graph wiring and EdgeShield."""
     cfg = settings or get_settings()
+    should_seed = (not cfg.is_prod) if seed_on_startup is None else bool(seed_on_startup)
+
+    @asynccontextmanager
+    async def lifespan(fastapi_app: FastAPI):
+        db = Database(cfg.database_url)
+        schema_path = SCHEMA_PATH
+        if not schema_path.exists():
+            cwd_schema = Path.cwd() / "database" / "schema.sql"
+            if cwd_schema.exists():
+                schema_path = cwd_schema
+        if db.is_postgres and not schema_path.exists():
+            logger.warning(
+                json.dumps(
+                    {
+                        "event": "schema_sql_missing",
+                        "expected_path": str(SCHEMA_PATH),
+                    }
+                )
+            )
+        pg_schema = schema_path.read_text(encoding="utf-8") if schema_path.exists() else None
+        if not db.is_postgres or pg_schema is not None:
+            db.init_schema(postgres_schema_sql=pg_schema)
+
+        if should_seed:
+            if cfg.is_prod:
+                seed_defaults(db, settings=cfg, seed_demo_users=False)
+            else:
+                seed_demo_data(db, settings=cfg, seed_demo_users=True)
+
+        cache = CacheService(redis_url=cfg.redis_url, default_ttl=cfg.cache_ttl_seconds)
+        live_graph = LiveGraphAggregator(db=db, max_subscribers_per_user=cfg.live_sse_max_per_user)
+        otp_service = OTPService(db=db, settings=cfg)
+
+        fastapi_app.state.db = db
+        if getattr(fastapi_app.state, "challenge_service", None) is not None:
+            fastapi_app.state.challenge_service.db = db
+        fastapi_app.state.cache = cache
+        fastapi_app.state.live_graph = live_graph
+        fastapi_app.state.otp_service = otp_service
+
+        logger.info(
+            json.dumps(
+                {
+                    "event": "app_startup_complete",
+                    "environment": cfg.environment,
+                    "storage": "postgres" if db.is_postgres else "sqlite-wal",
+                    "cache": "redis" if cache.is_redis_active else "memory",
+                    "seeded": should_seed,
+                }
+            )
+        )
+        try:
+            yield
+        finally:
+            live_graph.close()
+            db.close()
+            logger.info(json.dumps({"event": "app_shutdown_complete"}))
 
     app = FastAPI(
         title="Envision API",
@@ -35,85 +125,94 @@ def create_app(
             "Students contribute points to their college's cumulative score."
         ),
         version=cfg.app_version,
+        lifespan=lifespan,
     )
 
-    db = Database(cfg.database_url)
-    pg_schema = SCHEMA_PATH.read_text(encoding="utf-8") if SCHEMA_PATH.exists() else None
-    if not db.is_postgres or pg_schema is not None:
-        db.init_schema(postgres_schema_sql=pg_schema)
-    if seed_on_startup:
-        seed_demo_data(db)
-
-    cache = CacheService(redis_url=cfg.redis_url, default_ttl=cfg.cache_ttl_seconds)
+    shield = BoundedTokenBucketShield.from_settings(cfg, enabled=enable_rate_limit)
+    limiter.enabled = enable_rate_limit
 
     app.state.settings = cfg
-    app.state.db = db
-    app.state.cache = cache
-
-    # SlowAPI: in-memory counters by default, Redis via RATE_LIMIT_STORAGE_URI.
-    limiter.enabled = enable_rate_limit
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.state.shield = shield
+    app.state.challenge_service = ChallengeService(settings=cfg)
+    app.state.db = None
+    app.state.cache = None
+    app.state.live_graph = None
+
+    install_error_handlers(app)
+
+    # Middleware stack (added inner-to-outer so EdgeShieldMiddleware is outermost):
+    cors_origins = list(cfg.cors_origins)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_credentials=bool(cors_origins and "*" not in cors_origins),
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-Id"],
+        expose_headers=["X-Request-Id", "X-Backup-SHA256", "Content-Disposition"],
+    )
     if enable_rate_limit:
         app.add_middleware(APIRateLimitMiddleware)
+    app.add_middleware(EdgeShieldMiddleware, settings=cfg, shield=shield)
 
-    @app.middleware("http")
-    async def security_headers(request: Request, call_next):
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("X-Frame-Options", "DENY")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
-        is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-        if is_https:
-            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        return response
-
+    # Mount all API routers
     app.include_router(auth.router)
     app.include_router(students.router)
     app.include_router(volunteers.router)
     app.include_router(admin.router)
+    app.include_router(live.router)
+    app.include_router(reset.router)
 
-    @app.get("/api/v1/health")
-    def health_check():
-        database_active = True
-        try:
-            with db.connection() as conn:
-                conn.fetchone("SELECT 1 AS ok")
-        except Exception:
-            database_active = False
+    @app.get("/api/health", tags=["Health"])
+    @app.get("/api/v1/health", tags=["Health"])
+    def health_check(request: Request) -> dict[str, Any]:
+        db: Optional[Database] = getattr(request.app.state, "db", None)
+        cache: Optional[CacheService] = getattr(request.app.state, "cache", None)
+        database_active = False
+        storage = "uninitialized"
+        audit_mode = {"enabled": False, "read_only_freeze": False}
+
+        if db is not None:
+            storage = "postgres" if db.is_postgres else "sqlite-wal"
+            try:
+                database_active = db.ping()
+                if database_active:
+                    audit_mode = get_audit_mode_state(db)
+            except Exception:
+                database_active = False
+
+        redis_active = bool(cache is not None and cache.is_redis_active)
         return {
             "status": "ok" if database_active else "degraded",
-            "project": "Envision",
+            "database": "ok" if database_active else "error",
+            "storage": storage,
+            "cache": "redis" if redis_active else "memory",
+            "audit_mode": audit_mode,
+            "project": cfg.app_name,
             "database_active": database_active,
-            "redis_active": cache.is_redis_active,
+            "redis_active": redis_active,
+            "serverless_polling": is_serverless_runtime(cfg),
         }
 
-    # Serve frontend pages if present
+    # Serve frontend static assets & HTML routes safely
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
-        @app.get("/")
-        def serve_index():
-            return FileResponse(str(FRONTEND_DIR / "index.html"))
+        def _register_html_route(route_path: str, candidates: tuple[str, ...]) -> None:
+            def _serve_page() -> FileResponse:
+                return FileResponse(str(_resolve_safe_frontend_file(candidates)))
 
-        @app.get("/signup")
-        def serve_signup():
-            return FileResponse(str(FRONTEND_DIR / "signup.html"))
+            app.add_api_route(
+                route_path,
+                _serve_page,
+                methods=["GET"],
+                include_in_schema=False,
+            )
 
-        @app.get("/student")
-        def serve_student():
-            return FileResponse(str(FRONTEND_DIR / "student.html"))
-
-        @app.get("/volunteer")
-        def serve_volunteer():
-            return FileResponse(str(FRONTEND_DIR / "volunteer.html"))
-
-        @app.get("/admin")
-        def serve_admin():
-            return FileResponse(str(FRONTEND_DIR / "admin.html"))
+        for route_path, file_candidates in _HTML_PAGE_ROUTES.items():
+            _register_html_route(route_path, file_candidates)
 
     return app
 
 
-app = create_app(seed_on_startup=True)
+app = create_app()

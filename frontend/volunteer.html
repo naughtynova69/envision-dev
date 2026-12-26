@@ -7,54 +7,146 @@
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-badge">ENVISION</span>
-      <span class="brand-subtitle">VOLUNTEER PORTAL</span>
-    </div>
-    <div class="topbar-actions">
-      <span id="volunteer-name" class="status-telemetry"></span>
-      <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Sign Out</button>
-    </div>
-  </header>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header id="app-topbar" class="topbar"></header>
 
-  <main class="container">
+  <main id="main-content" class="container" tabindex="-1">
     <div class="page-header">
       <div>
         <div class="kicker kicker-primary">
           <span class="kicker-dot" aria-hidden="true"></span>
           DESK TERMINAL // LIVE CHECK-IN
         </div>
-        <h1>Check-In &amp; Scoring</h1>
-        <p class="page-subtitle">Select your assigned game, scan the participant's QR pass, and record the match result.</p>
+        <h1>Volunteer Workspace</h1>
+        <p class="page-subtitle">
+          Scan student QR passes, award Winner or Participant marks, and verify recent desk history.
+        </p>
+      </div>
+      <div class="topbar-actions">
+        <span id="volunteer-name" class="status-telemetry">VOLUNTEER</span>
       </div>
     </div>
 
-    <div id="vol-alert" class="alert hidden" role="status"></div>
+    <div id="vol-alert" class="alert hidden" role="status" aria-live="polite"></div>
+    <div id="vol-freeze-notice" class="alert alert-warning hidden" role="status" aria-live="polite">
+      AUDIT MODE ACTIVE — Read-only freeze is engaged. Score submissions are paused until an administrator unfreezes the system.
+    </div>
 
-    <div class="grid-2">
-      <!-- Left: Game Selection & Persistent QR Scanner -->
-      <section class="card card-featured">
-        <div class="kicker kicker-primary">01 // GAME &amp; QR SCANNER</div>
+    <nav class="card" aria-label="Volunteer navigation">
+      <div class="tab-bar" role="tablist" aria-label="Volunteer sections">
+        <button
+          id="tab-profile"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-profile"
+        >
+          Profile (Locked)
+        </button>
+        <button
+          id="tab-scanner"
+          class="tab-btn is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-scanner"
+        >
+          Scanner
+        </button>
+        <button
+          id="tab-history"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-history"
+        >
+          History
+        </button>
+      </div>
+    </nav>
+
+    <!-- Tab 1: Profile (Locked) -->
+    <section id="panel-profile" class="card hidden" role="tabpanel" aria-labelledby="tab-profile">
+      <div class="kicker">01 // VOLUNTEER ACCOUNT</div>
+      <div class="card-header">
+        <h2>Profile (Locked)</h2>
+        <span class="pill pill-warning">LOCKED // ADMIN ONLY</span>
+      </div>
+      <p class="card-copy">
+        Your account details and assigned games are read-only. Only an administrator can edit volunteer profiles.
+      </p>
+
+      <div class="detail-list">
+        <span class="detail-label">Full Name</span>
+        <span class="detail-value" id="profile-name">—</span>
+
+        <span class="detail-label">Email</span>
+        <span class="detail-value" id="profile-email">—</span>
+
+        <span class="detail-label">Role</span>
+        <span class="detail-value mono" id="profile-role">volunteer</span>
+      </div>
+
+      <div class="kicker">ASSIGNED GAMES</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Game</th>
+              <th>Category</th>
+              <th>Winner Pts</th>
+              <th>Participant Pts</th>
+            </tr>
+          </thead>
+          <tbody id="profile-games-tbody">
+            <tr><td colspan="4" class="muted">Loading assigned games...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 2: Scanner (2-Screen Workflow) -->
+    <section id="panel-scanner" role="tabpanel" aria-labelledby="tab-scanner">
+      <!-- Screen 1: QR Scanner Only -->
+      <section id="scanner-screen-1" class="card card-featured">
+        <div class="kicker kicker-primary">SCREEN 1 // QR SCANNER</div>
         <div class="card-header">
-          <h2>Scanner &amp; Token Input</h2>
+          <h2>Scan Student QR Pass</h2>
           <span id="scanner-status-pill" class="pill pill-neutral">[ SCANNER READY ]</span>
         </div>
 
-        <form id="verify-form">
-          <label for="game-select">Assigned Game</label>
-          <select id="game-select" required></select>
+        <form id="verify-form" novalidate>
+          <div class="form-field">
+            <label for="game-select">Assigned Game <span class="required-mark">*</span></label>
+            <select id="game-select" required></select>
+          </div>
 
-          <label for="qr-input">Student QR Pass Token</label>
-          <input id="qr-input" class="input-mono" type="text" required placeholder="ENV-AIT-1001" autocomplete="off" />
+          <div class="form-field">
+            <label for="qr-input">Student QR Pass Token <span class="required-mark">*</span></label>
+            <input
+              id="qr-input"
+              class="input-mono"
+              type="text"
+              required
+              placeholder="Scan QR or paste env2... token"
+              autocomplete="off"
+            />
+          </div>
 
           <div class="btn-row">
             <button id="verify-btn" class="btn btn-primary btn-lg" type="submit">Verify Token</button>
-            <button id="scan-toggle-btn" class="btn btn-primary btn-lg" type="button">Start Camera Scan</button>
+            <button id="scan-toggle-btn" class="btn btn-secondary btn-lg" type="button">Start Camera Scan</button>
             <button id="scan-photo-btn" class="btn btn-secondary btn-lg" type="button">Scan Photo / Camera</button>
             <input id="qr-file-input" type="file" accept="image/*" capture="environment" class="hidden" />
           </div>
         </form>
+
+        <div id="verify-loading" class="loading-banner hidden" style="margin-top: 1rem;">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="verify-loading-text">Verifying student QR pass...</span>
+        </div>
 
         <div id="scanner-box" class="scanner-box hidden">
           <div class="scanner-toolbar">
@@ -74,64 +166,96 @@
         </div>
       </section>
 
-      <!-- Right: Participant Verification & Score Submission -->
-      <section class="card">
-        <div class="kicker">02 // PARTICIPANT VERIFICATION</div>
+      <!-- Screen 2: Verified Student Details + Winner/Participant Marks + Submit -->
+      <section id="scanner-screen-2" class="card card-featured-primary hidden" aria-live="polite">
+        <div class="kicker kicker-primary">SCREEN 2 // STUDENT MARKS &amp; SUBMISSION</div>
         <div class="card-header">
-          <h2>Verification &amp; Award</h2>
-          <span id="verify-badge" class="pill pill-neutral hidden"></span>
+          <h2>Student Verification &amp; Marks</h2>
+          <span id="verify-badge" class="pill pill-winner">ELIGIBLE</span>
         </div>
 
-        <div id="verify-loading" class="loading-banner hidden">
-          <span class="spinner" aria-hidden="true"></span>
-          <span id="verify-loading-text">Fetching participant details...</span>
+        <div class="detail-list">
+          <span class="detail-label">Student</span>
+          <span class="detail-value" id="v-student-name">—</span>
+
+          <span class="detail-label">College</span>
+          <span class="detail-value" id="v-college-name">—</span>
+
+          <span class="detail-label">Game</span>
+          <span class="detail-value" id="v-game-name">—</span>
+
+          <span class="detail-label">Status</span>
+          <span class="detail-value" id="v-status-msg">—</span>
         </div>
 
-        <div id="verify-empty" class="verify-empty-copy">
-          Scan a student's QR pass or enter their token to verify registration and award points.
-        </div>
-
-        <div id="verify-details" class="hidden">
-          <div class="detail-list">
-            <span class="detail-label">Student</span>
-            <span class="detail-value" id="v-student-name">—</span>
-
-            <span class="detail-label">College</span>
-            <span class="detail-value" id="v-college-name">—</span>
-
-            <span class="detail-label">Game</span>
-            <span class="detail-value" id="v-game-name">—</span>
-
-            <span class="detail-label">Status</span>
-            <span class="detail-value" id="v-status-msg">—</span>
+        <form id="submit-form">
+          <div class="score-legend" aria-label="Scoring tiers">
+            <span id="legend-winner-pts" class="pill pill-winner">Winner +10</span>
+            <span id="legend-participant-pts" class="pill pill-participated">Participant +5</span>
           </div>
 
-          <form id="submit-form" class="hidden">
-            <div class="score-legend" aria-label="Scoring tiers">
-              <span class="pill pill-winner">Winner +10</span>
-              <span class="pill pill-neutral">Participant +5</span>
-            </div>
-
-            <label for="result-select">Game Result</label>
+          <div class="form-field">
+            <label for="result-select">Select Marks / Result <span class="required-mark">*</span></label>
             <select id="result-select" required>
               <option value="participant">Participant (+5 points)</option>
               <option value="winner">Winner (+10 points)</option>
             </select>
+          </div>
 
+          <div class="form-field">
             <label for="notes-input">Notes (optional)</label>
-            <input id="notes-input" type="text" placeholder="Round or match notes" />
+            <input id="notes-input" type="text" maxlength="500" placeholder="Round or match notes" />
+          </div>
 
-            <div class="btn-row">
-              <button id="submit-btn" class="btn btn-primary btn-lg" type="submit">Confirm &amp; Submit Points</button>
-              <button id="clear-btn" class="btn btn-secondary btn-lg" type="button">Clear</button>
-            </div>
-          </form>
+          <div class="btn-row">
+            <button id="submit-btn" class="btn btn-primary btn-lg" type="submit">Submit</button>
+            <button id="back-to-scanner-btn" class="btn btn-secondary btn-lg" type="button">
+              Back to Scanner
+            </button>
+          </div>
+        </form>
+
+        <div id="submit-complete-box" class="hidden">
+          <div id="submit-complete-msg" class="alert alert-success" role="status"></div>
+          <div class="btn-row">
+            <button id="scan-next-btn" class="btn btn-primary btn-lg" type="button">
+              Back to Scanner
+            </button>
+          </div>
         </div>
       </section>
-    </div>
+    </section>
+
+    <!-- Tab 3: PII-Restricted History -->
+    <section id="panel-history" class="card hidden" role="tabpanel" aria-labelledby="tab-history">
+      <div class="kicker">03 // VERIFICATION LOG (PII RESTRICTED)</div>
+      <div class="card-header">
+        <h2>Scanning &amp; Marks History</h2>
+        <span id="history-count-pill" class="pill pill-neutral tabular-nums">0 RECORDS</span>
+      </div>
+      <p class="card-copy">
+        Only student name, game, awarded marks, status, and timestamp are visible for verification.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Student Name</th>
+              <th>Game</th>
+              <th>Marks / Points</th>
+              <th>Status</th>
+              <th>Timestamp</th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody">
+            <tr><td colspan="5" class="muted">Loading history...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
   <script type="module" src="/static/js/volunteer.js"></script>
 </body>
 </html>

@@ -3,36 +3,463 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Envision 2026 — Admin Competition Dashboard</title>
+  <title>Envision 2026 — Admin Control Plane</title>
   <link rel="stylesheet" href="/static/css/styles.css" />
+  <style>
+    /* Admin-specific controls & >=44px touch targets */
+    .btn,
+    .btn-sm,
+    .tab-btn,
+    .page-btn,
+    .modal-close,
+    .btn-xs-touch {
+      min-height: 44px;
+    }
+
+    .live-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .admin-section-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-bottom: 1.1rem;
+    }
+
+    .admin-jump-link {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.45rem 0.85rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      text-decoration: none;
+    }
+
+    .admin-jump-link:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    /* Live Graph Panels */
+    .graph-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 1.1rem;
+      margin-bottom: 1rem;
+    }
+
+    .graph-panel {
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      padding: 0.95rem;
+    }
+
+    .graph-panel-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .graph-panel-title {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-primary);
+      margin: 0;
+    }
+
+    .svg-chart-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .svg-chart {
+      display: block;
+      width: 100%;
+      height: auto;
+      font-family: var(--font-mono);
+    }
+
+    .status-breakdown-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.65rem;
+      margin-bottom: 1rem;
+    }
+
+    .mini-metric {
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      padding: 0.65rem 0.8rem;
+    }
+
+    .mini-metric-label {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .mini-metric-val {
+      font-family: var(--font-mono);
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: var(--text-primary);
+      font-variant-numeric: tabular-nums;
+      margin-top: 0.2rem;
+    }
+
+    /* Filter Bar & Pagination */
+    .filter-bar {
+      display: grid;
+      grid-template-columns: minmax(200px, 1.6fr) repeat(3, minmax(135px, 1fr)) auto;
+      gap: 0.7rem;
+      align-items: end;
+      margin-bottom: 1rem;
+      padding: 0.85rem;
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .filter-field label {
+      margin-bottom: 0.3rem;
+    }
+
+    .filter-field input,
+    .filter-field select {
+      margin-bottom: 0;
+    }
+
+    .pagination-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-top: 0.9rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+    }
+
+    .pagination-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .action-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .btn-xs-touch {
+      min-height: 44px;
+      padding: 0.42rem 0.65rem;
+      font-size: 0.72rem;
+    }
+
+    /* Provisioning Tabs & Subpanels */
+    .tabs-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.75rem;
+    }
+
+    .tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.55rem 0.95rem;
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--primary);
+      color: var(--background);
+      border-color: var(--primary);
+    }
+
+    .checkbox-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+      max-height: 220px;
+      overflow-y: auto;
+      padding: 0.5rem;
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+    }
+
+    .checkbox-card {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      min-height: 44px;
+      padding: 0.45rem 0.65rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      font-family: var(--font-sans);
+      font-size: 0.85rem;
+      font-weight: 600;
+      text-transform: none;
+      letter-spacing: normal;
+      color: var(--text-primary);
+      margin-bottom: 0;
+    }
+
+    .checkbox-card input[type="checkbox"] {
+      width: 18px;
+      height: 18px;
+      accent-color: var(--primary);
+      flex-shrink: 0;
+      margin: 0;
+    }
+
+    /* Volunteer Scan Summary Grid */
+    .scan-summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+
+    .scan-summary-card {
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      padding: 0.8rem 0.9rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.45rem;
+    }
+
+    .scan-summary-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .scan-summary-stats {
+      display: flex;
+      gap: 0.85rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+    }
+
+    .scan-summary-stats strong {
+      color: var(--primary);
+      font-size: 0.92rem;
+    }
+
+    .detail-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.32rem;
+    }
+
+    .detail-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.16rem 0.45rem;
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-primary);
+      max-width: 280px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .detail-chip-key {
+      color: var(--text-secondary);
+    }
+
+    /* Admin Modals */
+    .admin-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: var(--z-modal, 100);
+      background: rgba(14, 14, 13, 0.84);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1rem;
+    }
+
+    .modal-panel {
+      width: min(560px, 100%);
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--primary);
+      box-shadow: 6px 6px 0 var(--border);
+      padding: 1.25rem;
+    }
+
+    .modal-panel-wide {
+      width: min(680px, 100%);
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      padding-bottom: 0.75rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .modal-header h3 {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 0.92rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .modal-close {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0.4rem 0.65rem;
+      background: var(--surface-secondary);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-close:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      margin-top: 1rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .subtext {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
+    }
+
+    @media (max-width: 960px) {
+      .graph-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .filter-bar {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    @media (max-width: 639px) {
+      .filter-bar {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-badge">ENVISION</span>
-      <span class="brand-subtitle">ADMIN CONTROL</span>
-    </div>
-    <div class="topbar-actions">
-      <span class="status-telemetry"><span class="kicker-dot" aria-hidden="true"></span>AUDIT MODE</span>
-      <button id="refresh-btn" class="btn btn-secondary btn-sm" type="button">Refresh</button>
-      <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Sign Out</button>
-    </div>
-  </header>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header id="app-topbar" class="topbar"></header>
 
-  <main class="container">
-    <div class="page-header">
+  <main id="main-content" class="container" tabindex="-1">
+    <div class="page-header" id="sec-overview">
       <div>
         <div class="kicker kicker-primary">
           <span class="kicker-dot" aria-hidden="true"></span>
           00 // TELEMETRY OVERVIEW
         </div>
-        <h1>College Competition Dashboard</h1>
-        <p class="page-subtitle">Authoritative college rankings, participation audit records, and user provisioning.</p>
+        <h1>Admin Competition Control</h1>
+        <p class="page-subtitle">Real-time college graph, immutable participation audit, user provisioning, and system telemetry.</p>
+      </div>
+      <div class="live-meta-row">
+        <span id="live-stream-pill" class="pill pill-neutral" role="status" aria-live="polite">STREAM: CONNECTING</span>
+        <span class="subtext" id="last-synced-label">Last synced: --</span>
+        <button id="open-totp-modal-btn" class="btn btn-secondary btn-sm" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span>Admin 2FA</span>
+        </button>
       </div>
     </div>
 
-    <div id="admin-error" class="alert alert-error hidden" role="alert"></div>
-    <div id="winner-banner" class="alert alert-success hidden" role="status"></div>
+    <nav class="admin-section-nav" aria-label="Admin section shortcuts">
+      <a class="admin-jump-link" href="#sec-live-graph">01 // Live Graph</a>
+      <a class="admin-jump-link" href="#sec-participations">02 // All The Details</a>
+      <a class="admin-jump-link" href="#sec-provisioning">03 // User Provisioning</a>
+      <a class="admin-jump-link" href="#sec-audit-log">04 // System Audit Log</a>
+    </nav>
+
+    <div id="admin-error" class="alert alert-error hidden" role="alert" aria-live="assertive"></div>
+    <div id="winner-banner" class="alert alert-success hidden" role="status" aria-live="polite"></div>
 
     <section class="stats-grid" aria-label="Competition totals">
       <div class="stat-card">
@@ -57,13 +484,72 @@
       </div>
     </section>
 
-    <section class="card card-featured">
-      <div class="kicker kicker-primary">01 // STANDINGS</div>
-      <div class="card-header">
-        <h2>College Leaderboard</h2>
-        <span class="pill pill-winner">#1 HIGHLIGHTED</span>
+    <!-- 01 // LIVE GRAPH -->
+    <section class="card card-featured" id="sec-live-graph" aria-labelledby="live-graph-heading">
+      <div class="kicker kicker-primary">
+        <span class="kicker-dot" aria-hidden="true"></span>
+        01 // LIVE GRAPH &amp; STANDINGS
       </div>
-      <div class="table-wrap">
+      <div class="card-header">
+        <h2 id="live-graph-heading">Live College Graph</h2>
+        <div class="live-meta-row">
+          <span class="pill pill-winner" id="leader-highlight-pill">NO SCORES YET</span>
+          <span class="subtext" id="graph-updated-at">Updated: --</span>
+        </div>
+      </div>
+
+      <div class="status-breakdown-strip" aria-label="Live participation breakdown">
+        <div class="mini-metric">
+          <div class="mini-metric-label">Valid Records</div>
+          <div class="mini-metric-val" id="sb-valid">0</div>
+        </div>
+        <div class="mini-metric">
+          <div class="mini-metric-label">Winner Awards</div>
+          <div class="mini-metric-val" id="sb-winners">0</div>
+        </div>
+        <div class="mini-metric">
+          <div class="mini-metric-label">Participant Awards</div>
+          <div class="mini-metric-val" id="sb-participants">0</div>
+        </div>
+        <div class="mini-metric">
+          <div class="mini-metric-label">Reversed</div>
+          <div class="mini-metric-val" id="sb-reversed">0</div>
+        </div>
+      </div>
+
+      <div class="graph-grid">
+        <div class="graph-panel">
+          <div class="graph-panel-head">
+            <h3 class="graph-panel-title">College Leaderboard Bars</h3>
+            <span class="subtext">Winning college highlighted</span>
+          </div>
+          <div id="college-bar-chart" class="svg-chart-wrap" aria-live="polite">
+            <p class="muted">Loading college leaderboard graph...</p>
+          </div>
+        </div>
+
+        <div class="graph-panel">
+          <div class="graph-panel-head">
+            <h3 class="graph-panel-title">Participation Velocity (5m Buckets)</h3>
+            <span class="subtext" id="velocity-total-label">0 events</span>
+          </div>
+          <div id="velocity-bar-chart" class="svg-chart-wrap">
+            <p class="muted">Loading velocity data...</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="graph-panel" style="margin-bottom: 1rem;">
+        <div class="graph-panel-head">
+          <h3 class="graph-panel-title">Game Turnout Breakdown</h3>
+          <span class="subtext">Winner vs Participant awards per game</span>
+        </div>
+        <div id="game-turnout-chart" class="svg-chart-wrap">
+          <p class="muted">Loading game turnout...</p>
+        </div>
+      </div>
+
+      <div class="table-wrap" aria-label="Accessible college leaderboard fallback table">
         <table>
           <thead>
             <tr>
@@ -81,14 +567,48 @@
       </div>
     </section>
 
-    <section class="card">
+    <!-- 02 // PARTICIPATION AUDIT (ALL THE DETAILS) -->
+    <section class="card" id="sec-participations" aria-labelledby="all-details-heading">
       <div class="kicker">02 // PARTICIPATION AUDIT</div>
       <div class="card-header">
-        <h2>Individual Participation Records (Audit &amp; Verification)</h2>
+        <h2 id="all-details-heading">All The Details — Individual Participation Records</h2>
+        <span class="subtext" id="participations-count-badge">0 records</span>
       </div>
       <p class="card-copy">
-        Restricted to administrators for verification, score corrections, and reversals.
+        Immutable score adjustment ledger. Every VERIFY, CORRECT_SCORE, REVERSE, or RESTORE action requires an audited reason.
       </p>
+
+      <form id="participations-filter-form" class="filter-bar" aria-label="Filter participation records">
+        <div class="filter-field">
+          <label for="filter-search">Search</label>
+          <input id="filter-search" type="search" placeholder="Student, email, college, game, volunteer..." />
+        </div>
+        <div class="filter-field">
+          <label for="filter-college">College</label>
+          <select id="filter-college">
+            <option value="">All Colleges</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="filter-game">Game</label>
+          <select id="filter-game">
+            <option value="">All Games</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="filter-status">Status</label>
+          <select id="filter-status">
+            <option value="">All Statuses</option>
+            <option value="valid">Valid</option>
+            <option value="reversed">Reversed</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary btn-sm" type="submit">Apply</button>
+          <button id="filter-reset-btn" class="btn btn-secondary btn-sm" type="button">Clear</button>
+        </div>
+      </form>
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -104,56 +624,310 @@
             </tr>
           </thead>
           <tbody id="individual-records-tbody">
-            <tr><td colspan="8" class="muted">Loading records...</td></tr>
+            <tr><td colspan="8" class="muted">Loading participation records...</td></tr>
           </tbody>
         </table>
       </div>
+
+      <div class="pagination-bar" aria-label="Participation pagination">
+        <span id="participations-page-info">Page 1 of 1 (0 total)</span>
+        <div class="pagination-actions">
+          <label for="participations-page-size" class="sr-only">Rows per page</label>
+          <select id="participations-page-size" style="width: auto; margin-bottom: 0;">
+            <option value="25">25 / page</option>
+            <option value="50" selected>50 / page</option>
+            <option value="100">100 / page</option>
+          </select>
+          <button id="participations-prev-btn" class="btn btn-secondary btn-sm page-btn" type="button" disabled>Previous</button>
+          <button id="participations-next-btn" class="btn btn-secondary btn-sm page-btn" type="button" disabled>Next</button>
+        </div>
+      </div>
     </section>
 
-    <section class="card">
+    <!-- 03 // USER PROVISIONING -->
+    <section class="card" id="sec-provisioning" aria-labelledby="provisioning-heading">
       <div class="kicker">03 // USER PROVISIONING</div>
       <div class="card-header">
-        <h2>Create Student or Volunteer</h2>
+        <h2 id="provisioning-heading">Accounts, Volunteers, CC Codes &amp; Bulk CSV</h2>
       </div>
-      <div id="create-user-alert" class="alert hidden" role="status"></div>
-      <form id="create-user-form" class="grid-2">
-        <div>
-          <label for="new-role">Role</label>
-          <select id="new-role" required>
-            <option value="student">Student</option>
-            <option value="volunteer">Volunteer</option>
-          </select>
 
-          <label for="new-name">Full Name</label>
-          <input id="new-name" type="text" required placeholder="Full name" />
+      <div class="tabs-bar" role="tablist" aria-label="Provisioning sections">
+        <button id="tab-btn-create" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-create" data-tab="create">Create Account</button>
+        <button id="tab-btn-volunteers" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-volunteers" data-tab="volunteers">Manage Accounts</button>
+        <button id="tab-btn-cc" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-cc" data-tab="cc">CC Codes &amp; Colleges</button>
+        <button id="tab-btn-csv" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-csv" data-tab="csv">Bulk CSV Import</button>
+      </div>
 
-          <label for="new-email">Email</label>
-          <input id="new-email" type="email" required placeholder="user@example.com" />
-        </div>
-        <div>
-          <label for="new-password">Password (min 6 chars)</label>
-          <input id="new-password" type="password" required minlength="6" placeholder="Password" />
+      <!-- Tab 1: Create Account -->
+      <div id="panel-create" role="tabpanel" aria-labelledby="tab-btn-create">
+        <div id="create-user-alert" class="alert hidden" role="status" aria-live="polite"></div>
+        <form id="create-user-form" class="grid-2">
+          <div>
+            <label for="new-role">Role</label>
+            <select id="new-role" required>
+              <option value="student">Student</option>
+              <option value="volunteer">Volunteer</option>
+            </select>
 
-          <div id="new-college-wrap">
-            <label for="new-college">College</label>
-            <select id="new-college"></select>
+            <label for="new-name">Full Name</label>
+            <input id="new-name" type="text" required minlength="2" placeholder="Full name" />
+
+            <label for="new-email">Email</label>
+            <input id="new-email" type="email" required placeholder="user@example.com" />
+
+            <label for="new-password">Password (min 8 chars)</label>
+            <input id="new-password" type="password" required minlength="8" placeholder="Minimum 8 characters" />
           </div>
 
-          <div id="new-games-wrap" class="hidden">
-            <label for="new-games">Assign Games (hold Cmd/Ctrl for multiple)</label>
-            <select id="new-games" multiple class="select-multi"></select>
+          <div>
+            <div id="new-college-wrap">
+              <label for="new-college">College</label>
+              <select id="new-college"></select>
+
+              <div id="new-custom-college-wrap" class="hidden">
+                <label for="new-custom-college">Enter College Name</label>
+                <input id="new-custom-college" type="text" placeholder="Enter custom college name" />
+              </div>
+
+              <label for="new-cc-code">CC Code (Optional)</label>
+              <select id="new-cc-code">
+                <option value="">None / Default College CC</option>
+              </select>
+            </div>
+
+            <div id="new-games-wrap" class="hidden">
+              <label id="new-games-label">Assign Games (Volunteer)</label>
+              <div id="new-games-list" class="checkbox-grid" role="group" aria-labelledby="new-games-label"></div>
+            </div>
+
+            <button id="create-user-submit" class="btn btn-primary" type="submit">Create Account</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab 2: Manage / Edit Volunteer & Student Accounts -->
+      <div id="panel-volunteers" class="hidden" role="tabpanel" aria-labelledby="tab-btn-volunteers">
+        <div class="filter-bar" style="grid-template-columns: minmax(200px, 1.5fr) minmax(150px, 1fr) auto;">
+          <div class="filter-field">
+            <label for="users-search">Search Directory</label>
+            <input id="users-search" type="search" placeholder="Search by name or email..." />
+          </div>
+          <div class="filter-field">
+            <label for="users-role-filter">Role Filter</label>
+            <select id="users-role-filter">
+              <option value="volunteer" selected>Volunteers</option>
+              <option value="student">Students</option>
+              <option value="">All Roles</option>
+            </select>
+          </div>
+          <button id="users-refresh-btn" class="btn btn-secondary btn-sm" type="button">Filter</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>College / Assigned Games</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="users-directory-tbody">
+              <tr><td colspan="6" class="muted">Loading user directory...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab 3: CC Code Manager & College Registry -->
+      <div id="panel-cc" class="hidden" role="tabpanel" aria-labelledby="tab-btn-cc">
+        <div class="grid-2">
+          <div>
+            <h3 class="graph-panel-title" style="margin-bottom: 0.75rem;">CC Code Manager</h3>
+            <div id="cc-alert" class="alert hidden" role="status"></div>
+            <form id="cc-create-form" style="margin-bottom: 1rem;">
+              <label for="cc-code-input">New CC Code</label>
+              <input id="cc-code-input" class="input-mono" type="text" required minlength="2" maxlength="64" placeholder="e.g. CC-AIT-01" />
+
+              <label for="cc-college-input">College Label (Optional)</label>
+              <input id="cc-college-input" type="text" maxlength="255" placeholder="Associated college name" />
+
+              <button class="btn btn-primary btn-sm" type="submit">Add CC Code</button>
+            </form>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>College Label</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="cc-codes-tbody">
+                  <tr><td colspan="4" class="muted">Loading CC codes...</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
-          <button class="btn btn-primary" type="submit">Create Account</button>
+          <div>
+            <h3 class="graph-panel-title" style="margin-bottom: 0.75rem;">College Registry &amp; Custom Approvals</h3>
+            <div id="college-alert" class="alert hidden" role="status"></div>
+            <form id="college-create-form" style="margin-bottom: 1rem;">
+              <label for="college-name-input">College Name</label>
+              <input id="college-name-input" type="text" required minlength="2" placeholder="Canonical college name" />
+
+              <label for="college-code-input">College Code</label>
+              <input id="college-code-input" class="input-mono" type="text" required minlength="2" maxlength="64" placeholder="e.g. AIT" />
+
+              <label for="college-cc-input">Default CC Code (Optional)</label>
+              <input id="college-cc-input" class="input-mono" type="text" maxlength="64" placeholder="e.g. CC-AIT" />
+
+              <button class="btn btn-primary btn-sm" type="submit">Add College</button>
+            </form>
+
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>College</th>
+                    <th>Code / CC</th>
+                    <th>Type</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody id="colleges-tbody">
+                  <tr><td colspan="4" class="muted">Loading colleges...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      </form>
+      </div>
+
+      <!-- Tab 4: Bulk CSV Import -->
+      <div id="panel-csv" class="hidden" role="tabpanel" aria-labelledby="tab-btn-csv">
+        <div id="csv-import-alert" class="alert hidden" role="status" aria-live="polite"></div>
+        <p class="card-copy">
+          Import up to 2,000 students or volunteers in a single atomic batch. Required columns:
+          <code>full_name,email,password</code> and <code>college_code</code> (or <code>college_id</code> / <code>college_name</code>) for students; optional <code>role</code>, <code>cc_code</code>, <code>game_ids</code>.
+        </p>
+        <form id="csv-import-form">
+          <div class="grid-2">
+            <div>
+              <label for="csv-file-input">Upload CSV File</label>
+              <input id="csv-file-input" type="file" accept=".csv,text/csv" />
+              <div class="btn-row" style="margin-bottom: 1rem;">
+                <button id="csv-sample-btn" class="btn btn-secondary btn-sm" type="button">Download Sample CSV</button>
+              </div>
+            </div>
+            <div>
+              <label for="csv-text-input">Or Paste CSV Rows (Max 2,000 rows)</label>
+              <textarea id="csv-text-input" class="input-mono" rows="6" placeholder="full_name,email,password,role,college_code,cc_code&#10;Riya Patel,riya@ait.edu,Student@2026,student,AIT,CC-AIT"></textarea>
+            </div>
+          </div>
+          <button id="csv-import-submit" class="btn btn-primary" type="submit">Import CSV Batch</button>
+        </form>
+
+        <div id="csv-report-box" class="hidden" style="margin-top: 1rem;">
+          <div class="status-breakdown-strip">
+            <div class="mini-metric">
+              <div class="mini-metric-label">Total Rows</div>
+              <div class="mini-metric-val" id="csv-stat-total">0</div>
+            </div>
+            <div class="mini-metric">
+              <div class="mini-metric-label">Created</div>
+              <div class="mini-metric-val" id="csv-stat-created">0</div>
+            </div>
+            <div class="mini-metric">
+              <div class="mini-metric-label">Skipped (Duplicate)</div>
+              <div class="mini-metric-val" id="csv-stat-skipped">0</div>
+            </div>
+            <div class="mini-metric">
+              <div class="mini-metric-label">Errors</div>
+              <div class="mini-metric-val" id="csv-stat-errors">0</div>
+            </div>
+          </div>
+          <div id="csv-errors-wrap" class="table-wrap hidden">
+            <table>
+              <thead>
+                <tr>
+                  <th>Row #</th>
+                  <th>Email</th>
+                  <th>Validation Error</th>
+                </tr>
+              </thead>
+              <tbody id="csv-errors-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <section class="card">
+    <!-- 04 // SYSTEM AUDIT LOG -->
+    <section class="card" id="sec-audit-log" aria-labelledby="audit-log-heading">
       <div class="kicker">04 // SYSTEM AUDIT LOG</div>
       <div class="card-header">
-        <h2>Recent Audit Logs</h2>
+        <h2 id="audit-log-heading">Volunteer Scan Summary &amp; Immutable Audit Log</h2>
       </div>
+
+      <h3 class="graph-panel-title" style="margin-bottom: 0.65rem;">Volunteer Scan Activity Totals</h3>
+      <div id="volunteer-scan-summary-grid" class="scan-summary-grid" aria-live="polite">
+        <p class="muted">Loading volunteer scan summary...</p>
+      </div>
+
+      <form id="audit-filter-form" class="filter-bar" style="grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) minmax(120px, 0.7fr) auto;">
+        <div class="filter-field">
+          <label for="audit-action-filter">Action Filter</label>
+          <select id="audit-action-filter">
+            <option value="">All Actions</option>
+            <option value="QR_VERIFIED">QR_VERIFIED</option>
+            <option value="QR_REJECTED">QR_REJECTED</option>
+            <option value="PARTICIPATION_RECORDED">PARTICIPATION_RECORDED</option>
+            <option value="PARTICIPATION_REJECTED">PARTICIPATION_REJECTED</option>
+            <option value="PARTICIPATION_VERIFY">PARTICIPATION_VERIFY</option>
+            <option value="PARTICIPATION_CORRECT_SCORE">PARTICIPATION_CORRECT_SCORE</option>
+            <option value="PARTICIPATION_REVERSE">PARTICIPATION_REVERSE</option>
+            <option value="PARTICIPATION_RESTORE">PARTICIPATION_RESTORE</option>
+            <option value="USER_PROVISIONED">USER_PROVISIONED</option>
+            <option value="USER_UPDATED">USER_UPDATED</option>
+            <option value="USERS_BULK_IMPORTED">USERS_BULK_IMPORTED</option>
+            <option value="CC_CODE_CREATED">CC_CODE_CREATED</option>
+            <option value="CC_CODE_UPDATED">CC_CODE_UPDATED</option>
+            <option value="COLLEGE_CREATED">COLLEGE_CREATED</option>
+            <option value="COLLEGE_UPDATED">COLLEGE_UPDATED</option>
+            <option value="COLLEGE_MERGED">COLLEGE_MERGED</option>
+            <option value="AUDIT_MODE_TOGGLED">AUDIT_MODE_TOGGLED</option>
+            <option value="LOGIN_SUCCESS">LOGIN_SUCCESS</option>
+            <option value="SIGN_OUT">SIGN_OUT</option>
+            <option value="SYSTEM_RESET">SYSTEM_RESET</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="audit-actor-filter">Volunteer / Actor</label>
+          <select id="audit-actor-filter">
+            <option value="">All Actors</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label for="audit-limit-select">Page Size</label>
+          <select id="audit-limit-select">
+            <option value="25">25 rows</option>
+            <option value="50" selected>50 rows</option>
+            <option value="100">100 rows</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary btn-sm" type="submit">Filter</button>
+          <button id="audit-filter-clear-btn" class="btn btn-secondary btn-sm" type="button">Reset</button>
+        </div>
+      </form>
+
       <div class="table-wrap">
         <table>
           <thead>
@@ -170,8 +944,191 @@
           </tbody>
         </table>
       </div>
+
+      <div class="pagination-bar" aria-label="Audit log cursor pagination">
+        <span id="audit-page-info">Latest records</span>
+        <div class="pagination-actions">
+          <button id="audit-prev-btn" class="btn btn-secondary btn-sm page-btn" type="button" disabled>Newer</button>
+          <button id="audit-next-btn" class="btn btn-secondary btn-sm page-btn" type="button" disabled>Older</button>
+        </div>
+      </div>
     </section>
   </main>
+
+  <!-- Modal 1: Participation Adjustment Reason Modal -->
+  <div id="adjust-modal" class="admin-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adjust-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="adjust-modal-title">Adjust Participation Record</h3>
+        <button class="modal-close" type="button" data-close-modal="adjust-modal" aria-label="Close modal">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="adjust-modal-error" class="alert alert-error hidden" role="alert"></div>
+      <div id="adjust-record-summary" class="detail-list"></div>
+      <form id="adjust-modal-form">
+        <input id="adjust-participation-id" type="hidden" />
+        <label for="adjust-action-select">Adjustment Action</label>
+        <select id="adjust-action-select" required>
+          <option value="VERIFY">VERIFY (Audit Confirmation)</option>
+          <option value="CORRECT_SCORE">CORRECT_SCORE (Change Winner / Participant)</option>
+          <option value="REVERSE">REVERSE (Invalidate Record)</option>
+          <option value="RESTORE">RESTORE (Re-activate Record)</option>
+        </select>
+
+        <div id="adjust-result-wrap" class="hidden">
+          <label for="adjust-result-select">Result</label>
+          <select id="adjust-result-select">
+            <option value="winner">Winner (10 pts)</option>
+            <option value="participant">Participant (5 pts)</option>
+          </select>
+        </div>
+
+        <label for="adjust-reason-input">Audited Reason (minimum 3 characters)</label>
+        <textarea id="adjust-reason-input" rows="3" required minlength="3" maxlength="500" placeholder="Enter verification note or reason for score correction/reversal..."></textarea>
+
+        <div class="modal-actions">
+          <button class="btn btn-secondary" type="button" data-close-modal="adjust-modal">Cancel</button>
+          <button id="adjust-submit-btn" class="btn btn-primary" type="submit">Commit Adjustment</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Created Account Confirmation Pop-up -->
+  <div id="user-created-modal" class="admin-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="user-created-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="user-created-title">Account Provisioned Successfully</h3>
+        <button class="modal-close" type="button" data-close-modal="user-created-modal" aria-label="Close modal">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="alert alert-success" role="status">
+        Account created and recorded in the immutable audit log.
+      </div>
+      <div id="user-created-details" class="detail-list"></div>
+      <div class="modal-actions">
+        <button id="copy-created-details-btn" class="btn btn-secondary" type="button">Copy Details</button>
+        <button class="btn btn-primary" type="button" data-close-modal="user-created-modal">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Edit Volunteer / User Account -->
+  <div id="edit-user-modal" class="admin-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="edit-user-title">
+    <div class="modal-panel modal-panel-wide">
+      <div class="modal-header">
+        <h3 id="edit-user-title">Edit Account Details</h3>
+        <button class="modal-close" type="button" data-close-modal="edit-user-modal" aria-label="Close modal">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="edit-user-error" class="alert alert-error hidden" role="alert"></div>
+      <form id="edit-user-form">
+        <input id="edit-user-id" type="hidden" />
+        <input id="edit-user-role" type="hidden" />
+        <div class="grid-2">
+          <div>
+            <label for="edit-user-name">Full Name</label>
+            <input id="edit-user-name" type="text" required minlength="2" />
+
+            <label for="edit-user-email">Email</label>
+            <input id="edit-user-email" type="email" required />
+          </div>
+          <div>
+            <label for="edit-user-password">Reset Password (leave blank to keep)</label>
+            <input id="edit-user-password" type="password" minlength="8" placeholder="Optional new password (min 8 chars)" />
+
+            <label for="edit-user-active">Account Status</label>
+            <select id="edit-user-active">
+              <option value="true">Active</option>
+              <option value="false">Suspended (Revokes Sessions)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="edit-user-college-wrap" class="hidden">
+          <label for="edit-user-college">College</label>
+          <select id="edit-user-college"></select>
+        </div>
+
+        <div id="edit-user-games-wrap" class="hidden">
+          <label id="edit-user-games-label">Assigned Games</label>
+          <div id="edit-user-games-list" class="checkbox-grid" role="group" aria-labelledby="edit-user-games-label"></div>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn btn-secondary" type="button" data-close-modal="edit-user-modal">Cancel</button>
+          <button id="edit-user-submit-btn" class="btn btn-primary" type="submit">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 4: Merge Custom College -->
+  <div id="merge-college-modal" class="admin-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="merge-college-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="merge-college-title">Merge Custom College</h3>
+        <button class="modal-close" type="button" data-close-modal="merge-college-modal" aria-label="Close modal">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="merge-college-error" class="alert alert-error hidden" role="alert"></div>
+      <p class="card-copy" id="merge-college-copy"></p>
+      <form id="merge-college-form">
+        <input id="merge-source-id" type="hidden" />
+        <label for="merge-target-select">Target Canonical College</label>
+        <select id="merge-target-select" required></select>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" type="button" data-close-modal="merge-college-modal">Cancel</button>
+          <button class="btn btn-primary" type="submit">Merge Students</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 5: Admin TOTP 2FA Setup -->
+  <div id="totp-modal" class="admin-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="totp-modal-title">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h3 id="totp-modal-title">Admin 2FA (RFC 6238 TOTP)</h3>
+        <button class="modal-close" type="button" data-close-modal="totp-modal" aria-label="Close modal">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <div id="totp-alert" class="alert hidden" role="status"></div>
+      <p class="card-copy">Enroll an authenticator app (TOTP) required for high-safety Reset operations.</p>
+      <div id="totp-secret-box" class="detail-list hidden"></div>
+      <div class="btn-row" style="margin-bottom: 1rem;">
+        <button id="totp-generate-btn" class="btn btn-secondary" type="button">Generate TOTP Secret</button>
+      </div>
+      <form id="totp-confirm-form">
+        <label for="totp-code-input">6-Digit Authenticator Code</label>
+        <input id="totp-code-input" class="input-mono" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required />
+        <div class="modal-actions">
+          <button class="btn btn-secondary" type="button" data-close-modal="totp-modal">Close</button>
+          <button class="btn btn-primary" type="submit">Verify &amp; Enable 2FA</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <script type="module" src="/static/js/admin.js"></script>
 </body>

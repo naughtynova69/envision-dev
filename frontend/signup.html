@@ -7,46 +7,189 @@
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <header class="topbar">
     <div class="brand">
       <span class="brand-badge">ENVISION</span>
       <span class="brand-subtitle">STUDENT REGISTRATION</span>
     </div>
     <div class="topbar-actions">
+      <span id="audit-mode-badge" class="pill pill-warning hidden" hidden>AUDIT MODE</span>
       <a href="/" class="btn btn-secondary btn-sm">Login</a>
     </div>
   </header>
+  <div id="audit-freeze-banner" class="audit-freeze-banner audit-banner hidden" role="status" aria-live="polite" hidden></div>
 
-  <main class="login-wrapper">
-    <section class="card card-featured">
+  <main id="main-content" class="login-wrapper" tabindex="-1">
+    <section class="card card-featured" aria-labelledby="signup-heading">
       <div class="kicker kicker-primary">
         <span class="kicker-dot" aria-hidden="true"></span>
         01 // STUDENT ONBOARDING
       </div>
       <div class="card-header">
-        <h2>Create Student Account</h2>
+        <h2 id="signup-heading">Create Student Account</h2>
         <span class="pill pill-neutral">QR MINT</span>
       </div>
-      <p class="card-copy">Register with your college to receive your unique Envision QR pass.</p>
+      <p class="card-copy">Register with your college and CC name to receive your rotating Envision QR pass.</p>
 
-      <div id="signup-error" class="alert alert-error hidden" role="alert"></div>
+      <div id="signup-error" class="alert alert-error hidden" role="alert" aria-live="polite"></div>
 
-      <form id="signup-form">
-        <label for="full-name">Full Name</label>
-        <input id="full-name" type="text" required placeholder="e.g. Priya Nair" />
+      <form id="signup-form" novalidate>
+        <div class="form-field">
+          <label for="full-name">Full Name <span class="required-mark">*</span></label>
+          <input
+            id="full-name"
+            name="full_name"
+            type="text"
+            required
+            minlength="2"
+            placeholder="e.g. Priya Nair"
+            autocomplete="name"
+            aria-describedby="full-name-error"
+          />
+          <p id="full-name-error" class="field-error hidden" role="alert"></p>
+        </div>
 
-        <label for="email">Email</label>
-        <input id="email" type="email" required placeholder="you@example.com" autocomplete="email" />
+        <div class="form-field">
+          <label for="email">Email <span class="required-mark">*</span></label>
+          <input
+            id="email"
+            name="email"
+            type="email"
+            required
+            placeholder="you@college.edu"
+            autocomplete="email"
+            aria-describedby="email-error"
+          />
+          <p id="email-error" class="field-error hidden" role="alert"></p>
+        </div>
 
-        <label for="college-select">College</label>
-        <select id="college-select" required>
-          <option value="">Loading colleges...</option>
-        </select>
+        <div class="form-field">
+          <label for="college-select">College <span class="required-mark">*</span></label>
+          <select id="college-select" name="college_id" required aria-describedby="college-error">
+            <option value="">Loading colleges...</option>
+          </select>
+          <p id="college-error" class="field-error hidden" role="alert"></p>
+        </div>
 
-        <label for="password">Password (min 6 characters)</label>
-        <input id="password" type="password" required minlength="6" placeholder="Create password" autocomplete="new-password" />
+        <div id="custom-college-group" class="form-field hidden">
+          <label for="custom-college-name">Enter Your College Name <span class="required-mark">*</span></label>
+          <input
+            id="custom-college-name"
+            name="custom_college_name"
+            type="text"
+            placeholder="Enter Your College Name"
+            aria-describedby="custom-college-error"
+          />
+          <p id="custom-college-error" class="field-error hidden" role="alert"></p>
+        </div>
 
-        <button class="btn btn-primary btn-block" type="submit">Register &amp; Get QR Pass</button>
+        <div class="form-field">
+          <label for="cc-select">CC Name / CC Code</label>
+          <select id="cc-select" name="cc_code" aria-describedby="cc-hint cc-error">
+            <option value="">Loading CC codes...</option>
+          </select>
+          <p id="cc-hint" class="field-hint">Select your assigned CC code, or choose Other if unlisted.</p>
+          <p id="cc-error" class="field-error hidden" role="alert"></p>
+        </div>
+
+        <div id="custom-cc-group" class="form-field hidden">
+          <label for="custom-cc-name">Enter Your CC Name <span class="required-mark">*</span></label>
+          <input
+            id="custom-cc-name"
+            name="custom_cc_name"
+            type="text"
+            placeholder="Enter Your CC Name"
+            aria-describedby="custom-cc-error"
+          />
+          <p id="custom-cc-error" class="field-error hidden" role="alert"></p>
+        </div>
+
+        <div class="form-field">
+          <label for="password">Password (min 8 characters) <span class="required-mark">*</span></label>
+          <div class="input-with-action">
+            <input
+              id="password"
+              name="password"
+              type="password"
+              required
+              minlength="8"
+              placeholder="Create password (8+ chars)"
+              autocomplete="new-password"
+              aria-describedby="password-error"
+            />
+            <button
+              id="toggle-password-btn"
+              class="btn btn-secondary btn-sm"
+              type="button"
+              aria-label="Show password"
+              aria-pressed="false"
+            >
+              Show
+            </button>
+          </div>
+          <p id="password-error" class="field-error hidden" role="alert"></p>
+        </div>
+
+        <div class="form-field">
+          <div class="btn-row" style="align-items: center;">
+            <button
+              id="toggle-otp-btn"
+              class="btn btn-secondary btn-sm"
+              type="button"
+              aria-expanded="false"
+              aria-controls="otp-panel"
+            >
+              Verify OTP (Optional)
+            </button>
+            <span id="otp-verified-pill" class="pill pill-winner hidden">OTP VERIFIED</span>
+          </div>
+        </div>
+
+        <div id="otp-panel" class="card hidden" style="background: var(--surface-secondary);">
+          <div class="kicker">OPTIONAL // OTP VERIFICATION</div>
+          <div id="otp-status" class="alert hidden" role="status" aria-live="polite"></div>
+
+          <div class="form-field">
+            <label for="otp-channel">Delivery Channel</label>
+            <select id="otp-channel">
+              <option value="email">Email OTP</option>
+              <option value="telegram">Telegram Bot OTP</option>
+              <option value="dev">Dev / Console OTP</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="otp-target">OTP Target (Email or Telegram Chat ID)</label>
+            <div class="input-with-action">
+              <input id="otp-target" type="text" placeholder="you@college.edu" />
+              <button id="send-otp-btn" class="btn btn-secondary btn-sm" type="button">Send OTP</button>
+            </div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 0;">
+            <label for="otp-code">6-Digit OTP Code</label>
+            <div class="input-with-action">
+              <input
+                id="otp-code"
+                class="input-mono"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                placeholder="123456"
+                autocomplete="one-time-code"
+              />
+              <button id="verify-otp-btn" class="btn btn-primary btn-sm" type="button">Verify OTP</button>
+            </div>
+          </div>
+        </div>
+
+        <p id="signup-pow-status" class="field-hint hidden" aria-live="polite"></p>
+
+        <button id="signup-submit-btn" class="btn btn-primary btn-block" type="submit">
+          Register &amp; Get QR Pass
+        </button>
       </form>
 
       <p class="auth-footer">

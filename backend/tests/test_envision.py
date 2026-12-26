@@ -11,21 +11,32 @@ def _login(client, email: str, password: str = "Envision@2026") -> dict[str, str
     return {"Authorization": f"Bearer {token}"}
 
 
+def _get_student_qr(client, email: str, password: str = "Envision@2026") -> str:
+    headers = _login(client, email, password=password)
+    resp = client.get("/api/v1/students/me/qr", headers=headers)
+    assert resp.status_code == 200, resp.text
+    token = resp.json()["qr_token"]
+    assert token.startswith("env2."), token
+    return token
+
+
 def test_student_cannot_access_other_students_scores(app_client):
     client, _ = app_client
     vol_headers = _login(client, "volunteer1@envision.edu")
-    # Record participation for student 2 (Diya Patel, ENV-AIT-1002)
+    diya_qr = _get_student_qr(client, "diya@ait.edu")
+
+    # Record participation for student 2 (Diya Patel)
     r = client.post(
         "/api/v1/participation",
         headers=vol_headers,
         json={
-            "qr_token": "ENV-AIT-1002",
+            "qr_token": diya_qr,
             "game_id": 1,
             "result": "winner",
             "idempotency_key": "test-other-1",
         },
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
 
     # Student 1 (Aarav Sharma) logs in and checks own endpoints
     s1_headers = _login(client, "aarav@ait.edu")
@@ -34,8 +45,8 @@ def test_student_cannot_access_other_students_scores(app_client):
     data = me_part.json()
     assert data["student_name"] == "Aarav Sharma"
     assert data["participations"] == []
-    # Ensure no cumulative score or ranking fields exist on student dashboard response
-    assert "total_points" not in data
+    assert data["total_points"] == 0
+    # Ensure no ranking or leaderboard fields exist on student portal response
     assert "rank" not in data
     assert "leaderboard" not in data
 
@@ -65,12 +76,14 @@ def test_volunteer_cannot_access_admin_endpoints(app_client):
 
 def test_volunteer_cannot_award_points_to_unassigned_games(app_client):
     client, _ = app_client
-    # volunteer1 is assigned to games 1 (Football) and 2 (Quiz Competition), NOT 3 (Code Sprint)
+    # volunteer1 is assigned to games 1 (Code Sprint) and 2 (Robo Maze), NOT 3 (Quiz Bowl)
     vol1_headers = _login(client, "volunteer1@envision.edu")
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
+
     verify_resp = client.post(
         "/api/v1/qr/verify",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 3},
+        json={"qr_token": aarav_qr, "game_id": 3},
     )
     assert verify_resp.status_code == 403
 
@@ -78,7 +91,7 @@ def test_volunteer_cannot_award_points_to_unassigned_games(app_client):
         "/api/v1/participation",
         headers=vol1_headers,
         json={
-            "qr_token": "ENV-AIT-1001",
+            "qr_token": aarav_qr,
             "game_id": 3,
             "result": "winner",
             "idempotency_key": "unassigned-game-attempt",
@@ -92,23 +105,27 @@ def test_admin_can_view_college_rankings_and_points_added_to_college(app_client)
     vol1_headers = _login(client, "volunteer1@envision.edu")
     admin_headers = _login(client, "admin@envision.edu")
 
-    # College A (AIT): Aarav wins Football (10) + Diya participates in Football (5) => 15
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
+    diya_qr = _get_student_qr(client, "diya@ait.edu")
+    kabir_qr = _get_student_qr(client, "kabir@bec.edu")
+
+    # College A (AIT): Aarav wins game 1 (10) + Diya participates in game 1 (5) => 15
     assert client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "key-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "key-1"},
     ).status_code == 200
     assert client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1002", "game_id": 1, "result": "participant", "idempotency_key": "key-2"},
+        json={"qr_token": diya_qr, "game_id": 1, "result": "participant", "idempotency_key": "key-2"},
     ).status_code == 200
 
-    # College B (BEC): Kabir participates in Quiz (5) => 5
+    # College B (BEC): Kabir participates in game 2 (5) => 5
     assert client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-BEC-2001", "game_id": 2, "result": "participant", "idempotency_key": "key-3"},
+        json={"qr_token": kabir_qr, "game_id": 2, "result": "participant", "idempotency_key": "key-3"},
     ).status_code == 200
 
     lb_resp = client.get("/api/v1/admin/leaderboard/colleges", headers=admin_headers)
@@ -129,19 +146,20 @@ def test_duplicate_participation_does_not_award_duplicate_points(app_client):
     client, _ = app_client
     vol1_headers = _login(client, "volunteer1@envision.edu")
     admin_headers = _login(client, "admin@envision.edu")
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
 
     first = client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "dup-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "dup-1"},
     )
-    assert first.status_code == 200
+    assert first.status_code == 200, first.text
 
     # Same student + same game with a different idempotency key must be rejected (409)
     second = client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "dup-2"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "dup-2"},
     )
     assert second.status_code == 409
 
@@ -149,7 +167,7 @@ def test_duplicate_participation_does_not_award_duplicate_points(app_client):
     replay = client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "dup-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "dup-1"},
     )
     assert replay.status_code == 200
     assert replay.json()["idempotent_replay"] is True
@@ -163,13 +181,14 @@ def test_concurrent_submissions_cannot_produce_duplicate_scores(app_client):
     client, _ = app_client
     vol1_headers = _login(client, "volunteer1@envision.edu")
     admin_headers = _login(client, "admin@envision.edu")
+    vikram_qr = _get_student_qr(client, "vikram@cru.edu")
 
     def submit_attempt(idx: int):
         return client.post(
             "/api/v1/participation",
             headers=vol1_headers,
             json={
-                "qr_token": "ENV-CRU-3001",
+                "qr_token": vikram_qr,
                 "game_id": 1,
                 "result": "winner",
                 "idempotency_key": f"concurrent-{idx}",
@@ -193,17 +212,19 @@ def test_college_rankings_and_tie_handling(app_client):
     client, _ = app_client
     vol1_headers = _login(client, "volunteer1@envision.edu")
     admin_headers = _login(client, "admin@envision.edu")
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
+    kabir_qr = _get_student_qr(client, "kabir@bec.edu")
 
     # AIT gets 10 points, BEC gets 10 points -> Tie!
     assert client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "tie-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "tie-1"},
     ).status_code == 200
     assert client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-BEC-2001", "game_id": 2, "result": "winner", "idempotency_key": "tie-2"},
+        json={"qr_token": kabir_qr, "game_id": 2, "result": "winner", "idempotency_key": "tie-2"},
     ).status_code == 200
 
     winner_resp = client.get("/api/v1/admin/winner", headers=admin_headers)
@@ -225,13 +246,14 @@ def test_corrected_or_reversed_scores_reflected_in_college_totals(app_client):
     client, _ = app_client
     vol1_headers = _login(client, "volunteer1@envision.edu")
     admin_headers = _login(client, "admin@envision.edu")
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
 
     sub = client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "rev-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "winner", "idempotency_key": "rev-1"},
     )
-    assert sub.status_code == 200
+    assert sub.status_code == 200, sub.text
     pid = sub.json()["participation_id"]
 
     # Prime cache
@@ -244,7 +266,7 @@ def test_corrected_or_reversed_scores_reflected_in_college_totals(app_client):
         headers=admin_headers,
         json={"result": "participant", "notes": "Corrected to participant"},
     )
-    assert patch1.status_code == 200
+    assert patch1.status_code == 200, patch1.text
     assert patch1.json()["points"] == 5
 
     scores2 = client.get("/api/v1/admin/colleges/scores", headers=admin_headers).json()
@@ -256,7 +278,7 @@ def test_corrected_or_reversed_scores_reflected_in_college_totals(app_client):
         headers=admin_headers,
         json={"is_valid": False, "notes": "Disqualified"},
     )
-    assert patch2.status_code == 200
+    assert patch2.status_code == 200, patch2.text
     assert patch2.json()["is_valid"] is False
 
     scores3 = client.get("/api/v1/admin/colleges/scores", headers=admin_headers).json()
@@ -266,6 +288,7 @@ def test_corrected_or_reversed_scores_reflected_in_college_totals(app_client):
 def test_qr_verification_workflow_and_pages(app_client):
     client, _ = app_client
     vol1_headers = _login(client, "volunteer1@envision.edu")
+    aarav_qr = _get_student_qr(client, "aarav@ait.edu")
 
     # 1. Invalid QR token
     bad = client.post(
@@ -277,11 +300,11 @@ def test_qr_verification_workflow_and_pages(app_client):
     assert bad.json()["valid"] is False
     assert bad.json()["eligible"] is False
 
-    # 2. Valid eligible student
+    # 2. Valid eligible student rotating QR pass
     ok = client.post(
         "/api/v1/qr/verify",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1},
+        json={"qr_token": aarav_qr, "game_id": 1},
     )
     assert ok.status_code == 200
     assert ok.json()["valid"] is True
@@ -292,21 +315,21 @@ def test_qr_verification_workflow_and_pages(app_client):
     sub = client.post(
         "/api/v1/participation",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "participant", "idempotency_key": "qr-wf-1"},
+        json={"qr_token": aarav_qr, "game_id": 1, "result": "participant", "idempotency_key": "qr-wf-1"},
     )
     assert sub.status_code == 200
 
     again = client.post(
         "/api/v1/qr/verify",
         headers=vol1_headers,
-        json={"qr_token": "ENV-AIT-1001", "game_id": 1},
+        json={"qr_token": aarav_qr, "game_id": 1},
     )
     assert again.status_code == 200
     assert again.json()["valid"] is True
     assert again.json()["eligible"] is False
     assert again.json()["already_participated"] is True
 
-    # 4. Personal email student registration works and generates QR pass
+    # 4. Personal email student registration works and generates rotating HMAC QR pass
     reg = client.post(
         "/api/v1/auth/register",
         json={
@@ -316,15 +339,16 @@ def test_qr_verification_workflow_and_pages(app_client):
             "college_id": 1,
         },
     )
-    assert reg.status_code == 201
+    assert reg.status_code == 201, reg.text
     reg_headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
     qr_res = client.get("/api/v1/students/me/qr", headers=reg_headers)
     assert qr_res.status_code == 200
-    assert qr_res.json()["qr_token"].startswith("ENV-AIT-")
+    assert qr_res.json()["qr_token"].startswith("env2.")
 
     # 5. Frontend pages load cleanly
-    for route in ("/", "/signup", "/student", "/volunteer", "/admin"):
-        assert client.get(route).status_code == 200
+    for route in ("/", "/home", "/signup", "/student", "/volunteer", "/admin", "/reset"):
+        resp = client.get(route)
+        assert resp.status_code == 200, f"Route {route} failed: {resp.text}"
 
 
 def test_rate_limit_blocks_repeated_login_attempts(app_client):
@@ -356,7 +380,9 @@ def test_security_headers_present(app_client):
         headers = client.get(route).headers
         assert headers["X-Content-Type-Options"] == "nosniff"
         assert headers["X-Frame-Options"] == "DENY"
-        assert headers["Referrer-Policy"] == "strict-origin-when-cross-origin"
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert "default-src 'self'" in headers["Content-Security-Policy"]
+        assert headers["X-Request-Id"]
 
 
 def test_no_legacy_name_references_in_repo():

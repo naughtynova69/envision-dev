@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Envision 2026 — High-Safety System Reset Console</title>
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header id="app-topbar" class="topbar"></header>
+
+  <main id="main-content" class="container" tabindex="-1">
+    <div class="page-header">
+      <div>
+        <div class="kicker kicker-primary">
+          <span class="kicker-dot" aria-hidden="true"></span>
+          00 // ADMIN HIGH-SAFETY RECOVERY
+        </div>
+        <h1>System Reset Console</h1>
+        <p class="page-subtitle">
+          Inspect full student and volunteer directories, export a SHA-256 verified pre-reset JSON backup, and execute scoped ACID resets.
+        </p>
+      </div>
+      <div class="topbar-actions">
+        <span id="backup-status-pill" class="pill pill-neutral" role="status" aria-live="polite">BACKUP READY</span>
+        <button id="download-backup-btn" class="btn btn-primary btn-sm" type="button">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true">
+            <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+            <path d="M4 17v3h16v-3" />
+          </svg>
+          <span>Download Pre-Reset Backup</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="reset-error" class="alert alert-error hidden" role="alert"></div>
+    <div id="reset-alert" class="alert hidden" role="status" aria-live="polite"></div>
+
+    <!-- Live Table Counts -->
+    <section class="stats-grid" aria-label="Current database record counts">
+      <div class="stat-card">
+        <div class="stat-label">Colleges</div>
+        <div class="stat-value" id="cnt-colleges">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Students</div>
+        <div class="stat-value" id="cnt-students">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Volunteers</div>
+        <div class="stat-value" id="cnt-volunteers">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Games</div>
+        <div class="stat-value" id="cnt-games">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Participations</div>
+        <div class="stat-value" id="cnt-participations">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Adjustments</div>
+        <div class="stat-value" id="cnt-adjustments">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">QR Scan Events</div>
+        <div class="stat-value" id="cnt-scans">0</div>
+      </div>
+    </section>
+
+    <!-- 01 // Full Student & Volunteer Directories + Snapshot Ledger -->
+    <section class="card" aria-labelledby="directories-heading">
+      <div class="kicker kicker-primary">01 // FULL ACCOUNT DIRECTORIES</div>
+      <div class="card-header">
+        <h2 id="directories-heading">Registered Student &amp; Volunteer Details</h2>
+        <div class="tab-bar" role="tablist" aria-label="Directory views">
+          <button
+            id="tab-students-btn"
+            class="tab-btn is-active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panel-students"
+          >
+            <span>Student Directory</span>
+            <span id="badge-students-count" class="pill pill-neutral">0</span>
+          </button>
+          <button
+            id="tab-volunteers-btn"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-volunteers"
+          >
+            <span>Volunteer Directory</span>
+            <span id="badge-volunteers-count" class="pill pill-neutral">0</span>
+          </button>
+          <button
+            id="tab-snapshots-btn"
+            class="tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panel-snapshots"
+          >
+            <span>Reset Snapshots</span>
+            <span id="badge-snapshots-count" class="pill pill-neutral">0</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="dir-toolbar" class="toolbar-row">
+        <div class="toolbar-search">
+          <label for="dir-search-input">Search Directory</label>
+          <input
+            id="dir-search-input"
+            type="search"
+            placeholder="Filter by name, email, college, CC code, or game..."
+            autocomplete="off"
+          />
+        </div>
+        <div style="min-width: 180px;">
+          <label for="dir-status-filter">Account Status</label>
+          <select id="dir-status-filter" style="margin-bottom: 0;">
+            <option value="all">All Statuses</option>
+            <option value="active">Active Only</option>
+            <option value="inactive">Suspended Only</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Tab Panel 1: Student Directory -->
+      <div id="panel-students" role="tabpanel" aria-labelledby="tab-students-btn">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Full Name</th>
+                <th scope="col">Email</th>
+                <th scope="col">College</th>
+                <th scope="col">CC Code</th>
+                <th scope="col">Static QR</th>
+                <th scope="col">Status</th>
+                <th scope="col">Registered</th>
+              </tr>
+            </thead>
+            <tbody id="students-dir-tbody">
+              <tr><td colspan="8" class="muted">Loading student directory...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab Panel 2: Volunteer Directory -->
+      <div id="panel-volunteers" class="hidden" role="tabpanel" aria-labelledby="tab-volunteers-btn">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Full Name</th>
+                <th scope="col">Email</th>
+                <th scope="col">Assigned Games</th>
+                <th scope="col">Status</th>
+                <th scope="col">Registered</th>
+              </tr>
+            </thead>
+            <tbody id="volunteers-dir-tbody">
+              <tr><td colspan="6" class="muted">Loading volunteer directory...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab Panel 3: Recent Reset Snapshots -->
+      <div id="panel-snapshots" class="hidden" role="tabpanel" aria-labelledby="tab-snapshots-btn">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Scope</th>
+                <th scope="col">Backup Artifact</th>
+                <th scope="col">SHA-256 Checksum</th>
+                <th scope="col">Executed By</th>
+                <th scope="col">Timestamp</th>
+              </tr>
+            </thead>
+            <tbody id="snapshots-dir-tbody">
+              <tr><td colspan="6" class="muted">Loading reset snapshots...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="dir-pagination-bar" class="pagination-bar">
+        <span id="dir-page-info" class="pagination-info">Showing 0 records</span>
+        <div class="pagination-controls">
+          <button id="dir-prev-btn" class="page-btn" type="button" disabled>Prev</button>
+          <span id="dir-page-badge" class="pagination-info">Page 1 / 1</span>
+          <button id="dir-next-btn" class="page-btn" type="button" disabled>Next</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 // Pre-Reset Backup & Admin 2FA (TOTP) -->
+    <div class="grid-2">
+      <section class="card" aria-labelledby="backup-heading">
+        <div class="kicker">02 // PRE-RESET SNAPSHOT</div>
+        <div class="card-header">
+          <h2 id="backup-heading">Full Database JSON Backup</h2>
+          <span class="pill pill-participated">SHA-256 VERIFIED</span>
+        </div>
+        <p class="card-copy">
+          Exports every table (<code>colleges</code>, <code>users</code>, <code>games</code>, <code>participations</code>, <code>score_adjustments</code>, <code>audit_logs</code>, and <code>reset_snapshots</code>) into a timestamped JSON archive before wiping data.
+        </p>
+        <div id="last-backup-details" class="detail-list">
+          <span class="detail-label">Last Download</span>
+          <span class="detail-value" id="last-backup-filename">Not downloaded this session</span>
+
+          <span class="detail-label">SHA-256</span>
+          <span class="detail-value mono" id="last-backup-sha">—</span>
+        </div>
+        <button id="download-backup-card-btn" class="btn btn-secondary btn-block" type="button">
+          Download Pre-Reset Backup (.JSON)
+        </button>
+      </section>
+
+      <section class="card" aria-labelledby="totp-heading">
+        <div class="kicker">03 // ADMIN 2FA (RFC 6238 TOTP)</div>
+        <div class="card-header">
+          <h2 id="totp-heading">Authenticator Enrollment</h2>
+          <span id="totp-status-pill" class="pill pill-neutral">CHECKING</span>
+        </div>
+        <p class="card-copy">
+          Enroll a 6-digit TOTP authenticator app for high-safety Reset execution. Once enrolled, a valid TOTP code is mandatory for every reset.
+        </p>
+
+        <div id="totp-feedback" class="alert hidden" role="status" aria-live="polite"></div>
+
+        <div class="btn-row" style="margin-bottom: 1rem;">
+          <button id="totp-setup-btn" class="btn btn-secondary btn-sm" type="button">
+            Generate / Rotate TOTP Secret
+          </button>
+        </div>
+
+        <div id="totp-secret-panel" class="hidden">
+          <div class="detail-list">
+            <span class="detail-label">Secret Key</span>
+            <span class="detail-value mono" id="totp-secret-value">—</span>
+
+            <span class="detail-label">Issuer</span>
+            <span class="detail-value" id="totp-issuer-value">—</span>
+
+            <span class="detail-label">OTPAuth URI</span>
+            <span class="detail-value mono" id="totp-uri-value" style="font-size: 0.78rem;">—</span>
+          </div>
+        </div>
+
+        <form id="totp-confirm-form" novalidate>
+          <div class="form-field">
+            <label for="totp-enroll-code">Confirm 6-Digit Authenticator Code</label>
+            <div class="input-with-action">
+              <input
+                id="totp-enroll-code"
+                class="input-mono"
+                type="text"
+                inputmode="numeric"
+                pattern="[0-9]{6}"
+                maxlength="6"
+                placeholder="123456"
+                autocomplete="one-time-code"
+              />
+              <button id="totp-confirm-btn" class="btn btn-primary btn-sm" type="submit">
+                Verify &amp; Enable 2FA
+              </button>
+            </div>
+            <p id="totp-enroll-error" class="field-error hidden" role="alert"></p>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <!-- 03 // Danger Zone: Scoped System Reset -->
+    <section class="card danger-zone-card" aria-labelledby="danger-zone-heading">
+      <div class="kicker" style="color: var(--danger);">04 // DANGER ZONE — IRREVERSIBLE WIPE</div>
+      <div class="card-header">
+        <h2 id="danger-zone-heading">Execute Scoped System Reset</h2>
+        <span class="pill pill-invalid">ACID TRANSACTION + AUTO-BACKUP</span>
+      </div>
+      <p class="card-copy">
+        An automatic server-side JSON backup is written before any rows are removed. The executing root Admin account and a surviving <code>SYSTEM_RESET</code> audit record are always preserved.
+      </p>
+
+      <form id="reset-execute-form" novalidate>
+        <div class="form-field">
+          <label id="scope-group-label">1. Select Reset Scope <span class="required-mark" aria-hidden="true">*</span></label>
+          <div class="scope-grid" role="radiogroup" aria-labelledby="scope-group-label">
+            <label class="scope-option is-selected" data-scope-card="scores_only">
+              <span class="scope-option-head">
+                <input type="radio" name="reset_scope" value="scores_only" checked />
+                <span>scores_only</span>
+              </span>
+              <span class="scope-option-desc">
+                Wipes participations, score adjustments, QR scan events, and idempotency keys. Preserves all students, volunteers, colleges, and games.
+              </span>
+            </label>
+
+            <label class="scope-option" data-scope-card="users_only">
+              <span class="scope-option-head">
+                <input type="radio" name="reset_scope" value="users_only" />
+                <span>users_only</span>
+              </span>
+              <span class="scope-option-desc">
+                Wipes scores plus all students, volunteers, game assignments, OTP challenges, and non-admin sessions. Preserves admins, colleges, and games.
+              </span>
+            </label>
+
+            <label class="scope-option" data-scope-card="full_reset">
+              <span class="scope-option-head">
+                <input type="radio" name="reset_scope" value="full_reset" />
+                <span>full_reset</span>
+              </span>
+              <span class="scope-option-desc">
+                Wipes scores and non-admin users, then resets colleges, CC codes, games, and audit mode back to clean canonical defaults.
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="form-field">
+            <label for="reset-password">2. Administrator Password Re-Auth <span class="required-mark" aria-hidden="true">*</span></label>
+            <input
+              id="reset-password"
+              type="password"
+              required
+              autocomplete="current-password"
+              placeholder="Enter current admin password"
+            />
+            <p id="reset-password-error" class="field-error hidden" role="alert"></p>
+          </div>
+
+          <div class="form-field">
+            <label for="reset-totp">
+              3. TOTP 2FA Code
+              <span id="reset-totp-req-mark" class="required-mark hidden" aria-hidden="true">*</span>
+            </label>
+            <input
+              id="reset-totp"
+              class="input-mono"
+              type="text"
+              inputmode="numeric"
+              maxlength="6"
+              placeholder="6-digit authenticator code"
+              autocomplete="one-time-code"
+            />
+            <p id="reset-totp-hint" class="field-hint">Required when Admin TOTP 2FA is enrolled.</p>
+            <p id="reset-totp-error" class="field-error hidden" role="alert"></p>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="reset-phrase">
+            4. Type Exact Confirmation Phrase:
+            <code id="expected-phrase-code">CONFIRM RESET SCORES_ONLY</code>
+            <span class="required-mark" aria-hidden="true">*</span>
+          </label>
+          <input
+            id="reset-phrase"
+            class="input-mono"
+            type="text"
+            required
+            autocomplete="off"
+            placeholder="CONFIRM RESET SCORES_ONLY"
+          />
+          <p id="phrase-match-hint" class="field-hint">Phrase must match character-for-character.</p>
+          <p id="reset-phrase-error" class="field-error hidden" role="alert"></p>
+        </div>
+
+        <div class="btn-row">
+          <button id="open-reset-modal-btn" class="btn btn-danger btn-lg" type="submit">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true">
+              <path d="M12 3l9 16H3z" />
+              <path d="M12 9v4M12 16h.01" />
+            </svg>
+            <span>Reset System</span>
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Post-Reset Execution Result Summary -->
+    <section id="reset-result-card" class="card card-featured hidden" aria-live="polite">
+      <div class="kicker kicker-primary">05 // RESET COMPLETED</div>
+      <div class="card-header">
+        <h2>Execution &amp; Surviving Snapshot Summary</h2>
+        <span class="pill pill-winner">EXECUTED</span>
+      </div>
+      <div id="reset-result-details" class="detail-list"></div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Table</th>
+              <th scope="col">Rows Removed</th>
+            </tr>
+          </thead>
+          <tbody id="reset-deleted-counts-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Two-Button Reset Confirmation Modal: CONFIRM (Left) / DENY (Right) -->
+  <div
+    id="reset-confirm-modal"
+    class="modal-backdrop hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="reset-modal-title"
+    aria-describedby="reset-modal-desc"
+  >
+    <div class="modal-dialog modal-dialog-danger">
+      <div class="modal-header">
+        <h3 id="reset-modal-title" class="modal-title">Confirm System Reset Operation</h3>
+        <button id="reset-modal-close-btn" class="modal-close" type="button" aria-label="Close reset confirmation modal">
+          <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="alert alert-warning" role="status">
+          You are about to execute an irreversible database reset. An automatic server-side JSON backup will be persisted before deletion.
+        </div>
+        <p id="reset-modal-desc" class="card-copy">
+          Review the scope and target details below. Choose <strong>CONFIRM</strong> on the left to proceed, or <strong>DENY</strong> on the right to cancel immediately.
+        </p>
+        <div id="reset-modal-summary" class="detail-list"></div>
+        <div id="reset-modal-error" class="alert alert-error hidden" role="alert"></div>
+      </div>
+
+      <div class="modal-actions-split">
+        <button id="reset-modal-confirm-btn" class="btn btn-danger" type="button">CONFIRM</button>
+        <button id="reset-modal-deny-btn" class="btn btn-secondary" type="button">DENY</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/reset.js"></script>
+</body>
+</html>

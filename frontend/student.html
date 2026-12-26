@@ -7,18 +7,10 @@
   <link rel="stylesheet" href="/static/css/styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-badge">ENVISION</span>
-      <span class="brand-subtitle">STUDENT PORTAL</span>
-    </div>
-    <div class="topbar-actions">
-      <span class="status-telemetry"><span class="kicker-dot" aria-hidden="true"></span>PASS ACTIVE</span>
-      <button id="logout-btn" class="btn btn-secondary btn-sm" type="button">Sign Out</button>
-    </div>
-  </header>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <header id="app-topbar" class="topbar"></header>
 
-  <main class="container">
+  <main id="main-content" class="container" tabindex="-1">
     <div class="page-header">
       <div>
         <div class="kicker kicker-primary">
@@ -26,54 +18,95 @@
           PERSONAL PASS // PRIVATE VIEW
         </div>
         <h1>My Event Pass</h1>
-        <p class="page-subtitle">Present your QR pass at any event desk. Every valid participation earns points for your college.</p>
+        <p class="page-subtitle">
+          Present your rotating QR pass at any assigned event desk. Every validated participation earns points for your college.
+        </p>
+      </div>
+      <div class="topbar-actions">
+        <span id="qr-status-pill" class="pill pill-winner" role="status" aria-live="polite">ROTATING LIVE</span>
       </div>
     </div>
 
-    <div id="student-error" class="alert alert-error hidden" role="alert"></div>
+    <div id="student-error" class="alert alert-error hidden" role="alert" aria-live="polite"></div>
+
+    <section class="stats-grid" aria-label="Student scoring summary">
+      <div class="stat-card">
+        <div class="stat-label">Total Points</div>
+        <div class="stat-value" id="kpi-total-points">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Valid Participations</div>
+        <div class="stat-value" id="kpi-valid-count">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Wins (+10 pts)</div>
+        <div class="stat-value" id="kpi-wins-count">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CC Code</div>
+        <div class="stat-value" id="kpi-cc-code" style="font-size: 1.25rem;">—</div>
+      </div>
+    </section>
 
     <div class="grid-2">
-      <section class="card">
+      <section class="card" aria-labelledby="profile-heading">
         <div class="kicker">01 // IDENTITY</div>
         <div class="card-header">
-          <h2>Participant Profile</h2>
+          <h2 id="profile-heading">Participant Profile</h2>
           <span class="pill pill-participated">VERIFIED</span>
         </div>
         <div class="detail-list">
           <span class="detail-label">Student</span>
           <span class="detail-value" id="student-name">—</span>
 
+          <span class="detail-label">Email</span>
+          <span class="detail-value" id="student-email">—</span>
+
           <span class="detail-label">College</span>
           <span class="detail-value" id="college-name">—</span>
+
+          <span class="detail-label">CC Code</span>
+          <span class="detail-value mono" id="student-cc-code">—</span>
+
+          <span class="detail-label">Total Points</span>
+          <span class="detail-value mono" id="student-points">0</span>
         </div>
         <p class="card-copy">
           Wins award 10 points and participations award 5 points toward your college's total score.
         </p>
       </section>
 
-      <section class="card card-featured-primary">
-        <div class="kicker kicker-primary">02 // UNIQUE QR PASS</div>
+      <section class="card card-featured-primary" aria-labelledby="qr-heading">
+        <div class="kicker kicker-primary">02 // ROTATING HMAC QR PASS</div>
         <div class="card-header">
-          <h2>Event Pass Code</h2>
-          <span class="pill pill-winner">SCANNABLE</span>
+          <h2 id="qr-heading">Live Event Pass</h2>
+          <span id="qr-countdown-pill" class="pill pill-participated tabular-nums" aria-live="polite">REFRESH IN 30S</span>
         </div>
         <div class="qr-stage">
           <div class="qr-box">
             <div id="qr-svg-container"></div>
-            <div id="qr-token-text" class="qr-token-text">—</div>
+            <div id="qr-token-text" class="qr-token-text" style="word-break: break-all; font-size: 0.78rem; text-align: center;">—</div>
           </div>
-          <p class="qr-caption">Show this code to the assigned game volunteer</p>
-          <button id="download-qr-btn" class="btn btn-secondary btn-sm" type="button" disabled>
-            Download QR Pass (PNG)
-          </button>
+          <p id="qr-countdown-text" class="qr-caption tabular-nums" aria-live="polite">
+            Rotating pass auto-refreshes every 30s
+          </p>
+          <div class="btn-row">
+            <button id="refresh-qr-btn" class="btn btn-secondary btn-sm" type="button">
+              Refresh Pass Now
+            </button>
+            <button id="download-qr-btn" class="btn btn-primary btn-sm" type="button" disabled>
+              Download QR Pass (PNG)
+            </button>
+          </div>
         </div>
       </section>
     </div>
 
-    <section class="card">
+    <section class="card" aria-labelledby="history-heading">
       <div class="kicker">03 // PERSONAL LOG</div>
       <div class="card-header">
-        <h2>My Participation History</h2>
+        <h2 id="history-heading">My Participation History</h2>
+        <span class="pill pill-neutral tabular-nums" id="history-count-pill">0 RECORDS</span>
       </div>
       <div class="table-wrap">
         <table>
@@ -82,17 +115,18 @@
               <th>Game</th>
               <th>Result</th>
               <th>Points Earned</th>
+              <th>Status</th>
+              <th>Recorded At</th>
             </tr>
           </thead>
           <tbody id="participation-tbody">
-            <tr><td colspan="3" class="muted">Loading participation history...</td></tr>
+            <tr><td colspan="5" class="muted">Loading participation history...</td></tr>
           </tbody>
         </table>
       </div>
     </section>
   </main>
 
-  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
   <script type="module" src="/static/js/student.js"></script>
 </body>
 </html>
