@@ -24,15 +24,15 @@ const historyRefreshBtn = document.getElementById("history-refresh-btn");
 const SECTION_META = {
   scanner: {
     title: "Scanner",
-    subtitle: "Scan the participant's QR pass to open verification and award points.",
+    subtitle: "Scan the student's QR code to open the Student Marks screen.",
   },
   history: {
     title: "History",
-    subtitle: "Participations recorded from your volunteer desk.",
+    subtitle: "Student name and marks recorded from your volunteer desk.",
   },
   profile: {
-    title: "Profile",
-    subtitle: "Your volunteer account details and assigned games.",
+    title: "Profile (Locked)",
+    subtitle: "Read-only account details. Only an Administrator can modify volunteer profiles.",
   },
 };
 
@@ -126,7 +126,7 @@ async function loadVolunteerHistory() {
           <tr>
             <td class="mono">${idx + 1}</td>
             <td><strong>${escapeHtml(r.student_name)}</strong></td>
-            <td>${escapeHtml(r.game_name)}</td>
+            <td class="mono"><strong>${escapeHtml(r.marks)}</strong></td>
           </tr>
         `)
       .join("");
@@ -258,8 +258,8 @@ function showVerificationStage() {
   }
   scannerStage.classList.add("hidden");
   verificationStage.classList.remove("hidden");
-  pageTitle.textContent = "Verification & Award";
-  pageSubtitle.textContent = "Review participant details and submit the match result.";
+  pageTitle.textContent = "Student Marks";
+  pageSubtitle.textContent = "Review student details and press Submit to record marks.";
 }
 
 async function loadAssignedGames() {
@@ -370,7 +370,7 @@ submitForm.addEventListener("submit", async (e) => {
   } finally {
     isSubmitting = false;
     submitBtn.disabled = false;
-    submitBtn.textContent = "Confirm & Submit Points";
+    submitBtn.textContent = "Submit";
   }
 });
 

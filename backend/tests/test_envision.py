@@ -447,17 +447,194 @@ def test_volunteer_history_is_scoped_to_own_scans(app_client):
     assert h1.status_code == 200
     r1 = h1.json()["records"]
     assert len(r1) == 1
+    assert set(r1[0].keys()) == {"participation_id", "student_name", "marks"}
     assert r1[0]["student_name"] == "Aarav Sharma"
-    assert r1[0]["game_name"] == "Football"
-    assert r1[0]["result"] == "Winner"
-    assert r1[0]["points_awarded"] == 10
+    assert r1[0]["marks"] == 10
+    for forbidden in ("game_name", "result", "points_awarded", "college_name", "email", "phone", "cc_code"):
+        assert forbidden not in r1[0]
 
     h2 = client.get("/api/v1/volunteers/me/history", headers=vol2_headers)
     assert h2.status_code == 200
     r2 = h2.json()["records"]
     assert len(r2) == 1
+    assert set(r2[0].keys()) == {"participation_id", "student_name", "marks"}
     assert r2[0]["student_name"] == "Diya Patel"
-    assert r2[0]["game_name"] == "Code Sprint"
+    assert r2[0]["marks"] == 5
+
+
+def test_student_registration_supports_other_college_and_cc_name(app_client):
+    client, _ = app_client
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Meera Joshi",
+            "email": "meera.joshi@example.com",
+            "phone": "9876543999",
+            "other_college_name": "Thakur College of Engineering",
+            "other_cc_name": "TSDC Contingent",
+            "password": "Password123!",
+            "confirm_password": "Password123!",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    user = reg.json()["user"]
+    assert user["college_name"] == "Thakur College of Engineering"
+    assert user["cc_code"].startswith("CC-")
+
+    colleges = client.get("/api/v1/auth/colleges").json()
+    assert any(c["name"] == "Thakur College of Engineering" for c in colleges)
+
+    cc_codes = client.get("/api/v1/auth/cc-codes").json()
+    assert any(cc["name"] == "TSDC Contingent" and cc["code"] == user["cc_code"] for cc in cc_codes)
+
+
+def test_admin_cc_code_crud_student_reassign_and_rbac(app_client):
+    client, _ = app_client
+    s1_headers = _login(client, "aarav@ait.edu")
+    vol_headers = _login(client, "volunteer1@envision.edu")
+    admin_headers = _login(client, "admin@envision.edu")
+
+    # Students and volunteers are forbidden from admin CC code & student endpoints
+    for hdrs in (s1_headers, vol_headers):
+        assert client.get("/api/v1/admin/cc-codes", headers=hdrs).status_code == 403
+        assert client.post("/api/v1/admin/cc-codes", headers=hdrs, json={"name": "Hack CC"}).status_code == 403
+        assert client.get("/api/v1/admin/students", headers=hdrs).status_code == 403
+
+    # Admin creates a CC code
+    created = client.post(
+        "/api/v1/admin/cc-codes",
+        headers=admin_headers,
+        json={"name": "Nova Contingent", "code": "CC-NOVA"},
+    )
+    assert created.status_code == 201, created.text
+    cc_id = created.json()["id"]
+    assert created.json()["code"] == "CC-NOVA"
+
+    # Admin assigns a student to CC-NOVA
+    students = client.get("/api/v1/admin/students", headers=admin_headers).json()
+    aarav = next(s for s in students if s["email"] == "aarav@ait.edu")
+    reassigned = client.patch(
+        f"/api/v1/admin/students/{aarav['id']}",
+        headers=admin_headers,
+        json={"cc_code": "CC-NOVA"},
+    )
+    assert reassigned.status_code == 200
+    assert reassigned.json()["cc_code"] == "CC-NOVA"
+
+    # Deleting while in use fails with 409
+    assert client.delete(f"/api/v1/admin/cc-codes/{cc_id}", headers=admin_headers).status_code == 409
+
+    # Updating CC code cascades to assigned student
+    updated = client.patch(
+        f"/api/v1/admin/cc-codes/{cc_id}",
+        headers=admin_headers,
+        json={"name": "Nova Core Contingent", "code": "CC-NOV2"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["student_count"] == 1
+    students_after = client.get("/api/v1/admin/students", headers=admin_headers).json()
+    assert next(s for s in students_after if s["id"] == aarav["id"])["cc_code"] == "CC-NOV2"
+
+    # Reassign student away and delete unused CC code succeeds
+    assert client.patch(
+        f"/api/v1/admin/students/{aarav['id']}",
+        headers=admin_headers,
+        json={"cc_code": ""},
+    ).status_code == 200
+    assert client.delete(f"/api/v1/admin/cc-codes/{cc_id}", headers=admin_headers).status_code == 200
+
+
+def test_admin_volunteer_management_and_rbac(app_client):
+    client, _ = app_client
+    admin_headers = _login(client, "admin@envision.edu")
+    vol_headers = _login(client, "volunteer1@envision.edu")
+
+    # Volunteer cannot list or edit volunteer accounts
+    assert client.get("/api/v1/admin/volunteers", headers=vol_headers).status_code == 403
+    assert client.patch(
+        "/api/v1/admin/volunteers/1",
+        headers=vol_headers,
+        json={"full_name": "Self Edit"},
+    ).status_code == 403
+
+    # Record a scan so scan counts populate
+    assert client.post(
+        "/api/v1/participation",
+        headers=vol_headers,
+        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "vol-mgmt-1"},
+    ).status_code == 200
+
+    # Admin creates a volunteer
+    created = client.post(
+        "/api/v1/admin/users",
+        headers=admin_headers,
+        json={
+            "full_name": "Kabir Mehta",
+            "email": "kabir.vol@envision.edu",
+            "password": "TempPass123!",
+            "role": "volunteer",
+            "game_ids": [1],
+        },
+    )
+    assert created.status_code == 201, created.text
+    vid = created.json()["id"]
+
+    vols = client.get("/api/v1/admin/volunteers", headers=admin_headers).json()
+    v1 = next(v for v in vols if v["email"] == "volunteer1@envision.edu")
+    assert v1["total_scans"] == 1
+    assert v1["valid_scans"] == 1
+
+    # Admin edits new volunteer's name, password, and games
+    edited = client.patch(
+        f"/api/v1/admin/volunteers/{vid}",
+        headers=admin_headers,
+        json={"full_name": "Kabir M.", "password": "NewPass456!", "game_ids": [2, 3]},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["full_name"] == "Kabir M."
+    assert set(edited.json()["assigned_game_ids"]) == {2, 3}
+
+    # Edited volunteer can log in with the new password
+    new_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "kabir.vol@envision.edu", "password": "NewPass456!"},
+    )
+    assert new_login.status_code == 200
+    assert new_login.json()["user"]["full_name"] == "Kabir M."
+
+
+def test_admin_reset_clears_scores_and_logs_and_blocks_non_admin(app_client):
+    client, _ = app_client
+    s1_headers = _login(client, "aarav@ait.edu")
+    vol_headers = _login(client, "volunteer1@envision.edu")
+    admin_headers = _login(client, "admin@envision.edu")
+
+    assert client.post("/api/v1/admin/reset", headers=s1_headers).status_code == 403
+    assert client.post("/api/v1/admin/reset", headers=vol_headers).status_code == 403
+
+    assert client.post(
+        "/api/v1/participation",
+        headers=vol_headers,
+        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "rst-1"},
+    ).status_code == 200
+
+    res = client.post("/api/v1/admin/reset", headers=admin_headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["participations_cleared"] == 1
+    assert body["audit_logs_cleared"] >= 1
+
+    dash = client.get("/api/v1/admin/dashboard", headers=admin_headers).json()
+    assert dash["total_participation_records"] == 0
+    assert dash["total_points_distributed"] == 0
+    # Accounts remain intact
+    assert dash["total_registered_students"] >= 1
+    assert len(client.get("/api/v1/admin/volunteers", headers=admin_headers).json()) >= 1
+
+    logs = client.get("/api/v1/admin/audit-logs", headers=admin_headers).json()
+    assert len(logs) == 1
+    assert logs[0]["action"] == "EVENT_RESET"
 
 
 def test_rate_limit_blocks_repeated_login_attempts(app_client):

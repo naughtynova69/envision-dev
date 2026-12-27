@@ -5,7 +5,20 @@ from .security import hash_password
 
 
 def seed_demo_data(db: Database) -> None:
-    """Populate initial colleges, games, students, volunteers, and admin if empty."""
+    """Populate initial colleges, CC codes, games, students, volunteers, and admin if empty."""
+    with db.transaction() as conn:
+        cc_existing = conn.fetchone("SELECT COUNT(*) AS cnt FROM cc_codes")
+        if not cc_existing or int(cc_existing["cnt"]) == 0:
+            for cc_name, cc_code in [
+                ("AIT Contingent", "CC-AIT"),
+                ("BEC Contingent", "CC-BEC"),
+                ("CRU Contingent", "CC-CRU"),
+            ]:
+                conn.execute(
+                    "INSERT INTO cc_codes (name, code) VALUES (?, ?)",
+                    (cc_name, cc_code),
+                )
+
     with db.connection() as conn:
         existing = conn.fetchone("SELECT COUNT(*) AS cnt FROM colleges")
         if existing and int(existing["cnt"]) > 0:

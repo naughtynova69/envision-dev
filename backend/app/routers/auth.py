@@ -1,5 +1,6 @@
 """Authentication endpoints for Envision."""
 
+import re
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -7,6 +8,7 @@ from ..config import Settings
 from ..db import Database, DuplicateRecordError
 from ..rate_limit import limiter
 from ..schemas import (
+    CCCodeOption,
     CollegeOption,
     LoginRequest,
     LoginResponse,
@@ -95,6 +97,29 @@ def list_colleges(db: Database = Depends(get_db)) -> list[CollegeOption]:
     return [CollegeOption(id=int(r["id"]), name=r["name"], code=r["code"]) for r in rows]
 
 
+@router.get("/cc-codes", response_model=list[CCCodeOption])
+def list_cc_codes(db: Database = Depends(get_db)) -> list[CCCodeOption]:
+    with db.connection() as conn:
+        rows = conn.fetchall("SELECT id, name, code, created_at FROM cc_codes ORDER BY name ASC")
+    return [
+        CCCodeOption(id=int(r["id"]), name=r["name"], code=r["code"], created_at=str(r["created_at"]))
+        for r in rows
+    ]
+
+
+def _make_short_code(prefix: str, label: str) -> str:
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", label.upper()) if t]
+    if not tokens:
+        base = f"{prefix}{secrets.token_hex(2).upper()}"
+    elif len(tokens) >= 2:
+        base = "".join(t[0] for t in tokens[:4])
+        if len(base) < 3:
+            base = tokens[0][:4]
+    else:
+        base = tokens[0][:5]
+    return f"{prefix}{base}" if prefix and not base.startswith(prefix) else base
+
+
 @router.post("/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
 def register_student(
@@ -105,16 +130,68 @@ def register_student(
 ) -> LoginResponse:
     email = validate_college_email(payload.email)
     phone = validate_phone(payload.phone)
-    cc_code = validate_cc_code(payload.cc_code)
     if payload.password != payload.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Passwords do not match",
         )
+
+    other_college = (payload.other_college_name or "").strip()
+    other_cc = (payload.other_cc_name or "").strip()
+    raw_cc = (payload.cc_code or "").strip()
+
+    if not payload.college_id and len(other_college) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select a college or enter your college name",
+        )
+    if not raw_cc and len(other_cc) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select a CC code or enter your CC name",
+        )
+
     with db.transaction() as conn:
-        college = conn.fetchone("SELECT id, name, code FROM colleges WHERE id = ?", (payload.college_id,))
-        if college is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="College not found")
+        if other_college:
+            college = conn.fetchone(
+                "SELECT id, name, code FROM colleges WHERE LOWER(name) = LOWER(?)",
+                (other_college,),
+            )
+            if college is None:
+                base_code = _make_short_code("", other_college)[:12] or "COL"
+                code_candidate = base_code
+                while conn.fetchone("SELECT id FROM colleges WHERE UPPER(code) = UPPER(?)", (code_candidate,)):
+                    code_candidate = f"{base_code[:8]}-{secrets.token_hex(1).upper()}"
+                cid = conn.insert_and_get_id(
+                    "INSERT INTO colleges (name, code) VALUES (?, ?)",
+                    (other_college, code_candidate),
+                )
+                college = {"id": cid, "name": other_college, "code": code_candidate}
+                request.app.state.cache.invalidate_competition_caches()
+        else:
+            college = conn.fetchone("SELECT id, name, code FROM colleges WHERE id = ?", (payload.college_id,))
+            if college is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="College not found")
+
+        if other_cc:
+            cc_row = conn.fetchone(
+                "SELECT id, name, code FROM cc_codes WHERE LOWER(name) = LOWER(?) OR UPPER(code) = UPPER(?)",
+                (other_cc, other_cc),
+            )
+            if cc_row is None:
+                base_cc = _make_short_code("CC-", other_cc)[:24]
+                cc_candidate = base_cc
+                while conn.fetchone("SELECT id FROM cc_codes WHERE UPPER(code) = UPPER(?)", (cc_candidate,)):
+                    cc_candidate = f"{base_cc[:18]}-{secrets.token_hex(1).upper()}"
+                conn.insert_and_get_id(
+                    "INSERT INTO cc_codes (name, code) VALUES (?, ?)",
+                    (other_cc, cc_candidate),
+                )
+                cc_code = cc_candidate
+            else:
+                cc_code = cc_row["code"]
+        else:
+            cc_code = validate_cc_code(raw_cc)
 
         qr_token = f"ENV-{college['code']}-{secrets.token_hex(3).upper()}"
         pw_hash = hash_password(payload.password)

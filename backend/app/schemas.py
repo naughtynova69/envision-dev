@@ -32,14 +32,24 @@ class CollegeOption(BaseModel):
     code: str
 
 
+class CCCodeOption(BaseModel):
+    id: int
+    name: str
+    code: str
+    student_count: int = 0
+    created_at: str = ""
+
+
 class StudentRegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=255)
     email: str = Field(..., min_length=3, max_length=255)
     phone: str = Field(..., min_length=1, max_length=32)
-    cc_code: str = Field(..., min_length=1, max_length=64)
+    cc_code: Optional[str] = Field(default=None, max_length=64)
+    other_cc_name: Optional[str] = Field(default=None, max_length=255)
     password: str = Field(..., min_length=6, max_length=255)
     confirm_password: str = Field(..., min_length=1, max_length=255)
-    college_id: int = Field(..., gt=0)
+    college_id: Optional[int] = Field(default=None, gt=0)
+    other_college_name: Optional[str] = Field(default=None, max_length=255)
 
 
 class AdminCreateUserRequest(BaseModel):
@@ -100,13 +110,7 @@ class AssignedGameItem(BaseModel):
 class VolunteerHistoryItem(BaseModel):
     participation_id: int
     student_name: str
-    college_name: str
-    game_name: str
-    result: Literal["Winner", "Participated"]
-    points_awarded: int
-    is_valid: bool
-    notes: str
-    recorded_at: str
+    marks: int
 
 
 class VolunteerHistoryResponse(BaseModel):
@@ -224,3 +228,61 @@ class AuditLogItem(BaseModel):
     entity_id: Optional[int | str] = None
     details: dict
     created_at: str
+
+
+class AdminCCCodeCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    code: Optional[str] = Field(default=None, max_length=64)
+
+
+class AdminCCCodeUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    code: Optional[str] = Field(default=None, min_length=2, max_length=64)
+
+
+class AdminStudentDetailItem(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    phone: Optional[str] = None
+    college_id: Optional[int] = None
+    college_name: Optional[str] = None
+    cc_code: Optional[str] = None
+    qr_token: Optional[str] = None
+    is_active: bool
+    total_participations: int = 0
+    total_points: int = 0
+    created_at: str
+
+
+class AdminStudentUpdateRequest(BaseModel):
+    college_id: Optional[int] = Field(default=None, gt=0)
+    cc_code: Optional[str] = Field(default=None, max_length=64)
+
+
+class AdminVolunteerDetailItem(BaseModel):
+    id: int
+    full_name: str
+    email: str
+    is_active: bool
+    assigned_game_ids: list[int] = []
+    assigned_game_names: list[str] = []
+    total_scans: int = 0
+    valid_scans: int = 0
+    reversed_scans: int = 0
+    created_at: str
+
+
+class AdminVolunteerUpdateRequest(BaseModel):
+    full_name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    email: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    password: Optional[str] = Field(default=None, min_length=6, max_length=255)
+    is_active: Optional[bool] = None
+    game_ids: Optional[list[int]] = None
+
+
+class AdminResetResponse(BaseModel):
+    status: str
+    participations_cleared: int
+    audit_logs_cleared: int
+    message: str

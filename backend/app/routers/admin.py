@@ -1,5 +1,6 @@
 """Admin endpoints — college rankings, scores, individual audit records, and winner/tie logic."""
 
+import re
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -7,20 +8,37 @@ from ..cache import CacheService
 from ..db import Database, DuplicateRecordError
 from ..rate_limit import limiter
 from ..schemas import (
+    AdminCCCodeCreateRequest,
+    AdminCCCodeUpdateRequest,
     AdminCreateUserRequest,
     AdminCreateUserResponse,
     AdminDashboardSummary,
     AdminIndividualRecordsResponse,
+    AdminResetResponse,
+    AdminStudentDetailItem,
+    AdminStudentUpdateRequest,
+    AdminVolunteerDetailItem,
+    AdminVolunteerUpdateRequest,
     AssignedGameItem,
     AuditLogItem,
+    CCCodeOption,
     CollegeLeaderboardResponse,
     CollegeScoreItem,
     IndividualParticipationRecord,
     ParticipationCorrectionRequest,
     WinnerDeterminationResponse,
 )
-from ..security import AuthenticatedUser, get_db, hash_password, require_admin, validate_college_email
+from ..security import (
+    AuthenticatedUser,
+    get_db,
+    hash_password,
+    invalidate_user_cache,
+    require_admin,
+    validate_cc_code,
+    validate_college_email,
+)
 from ..services import (
+    _write_audit_log,
     compute_college_leaderboard,
     correct_participation,
     determine_winner,
@@ -178,6 +196,15 @@ def admin_create_user(
                 )
                 assigned_ids.append(gid)
 
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="USER_CREATED",
+            entity_type="user",
+            entity_id=user_id,
+            details={"email": email, "role": payload.role, "full_name": payload.full_name.strip(), "game_ids": assigned_ids},
+        )
+
     cache.invalidate_competition_caches()
     return AdminCreateUserResponse(
         id=user_id,
@@ -187,4 +214,362 @@ def admin_create_user(
         college_name=college_name,
         qr_token=qr_token,
         assigned_game_ids=assigned_ids,
+    )
+
+
+# --- Admin-Exclusive CC Code Management ---
+def _build_cc_code(label: str) -> str:
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", label.upper()) if t]
+    base = "".join(t[:3] for t in tokens[:2]) if tokens else secrets.token_hex(2).upper()
+    return f"CC-{base}" if not base.startswith("CC-") else base
+
+
+@router.get("/cc-codes", response_model=list[CCCodeOption])
+def admin_list_cc_codes(
+    _: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> list[CCCodeOption]:
+    with db.connection() as conn:
+        rows = conn.fetchall(
+            """
+            SELECT cc.id, cc.name, cc.code, cc.created_at,
+                   COUNT(u.id) AS student_count
+            FROM cc_codes cc
+            LEFT JOIN users u ON u.role = 'student' AND UPPER(u.cc_code) = UPPER(cc.code)
+            GROUP BY cc.id, cc.name, cc.code, cc.created_at
+            ORDER BY cc.name ASC
+            """
+        )
+    return [
+        CCCodeOption(
+            id=int(r["id"]),
+            name=r["name"],
+            code=r["code"],
+            student_count=int(r["student_count"]),
+            created_at=str(r["created_at"]),
+        )
+        for r in rows
+    ]
+
+
+@router.post("/cc-codes", response_model=CCCodeOption, status_code=status.HTTP_201_CREATED)
+def admin_create_cc_code(
+    payload: AdminCCCodeCreateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> CCCodeOption:
+    name = payload.name.strip()
+    code = validate_cc_code(payload.code) if (payload.code and payload.code.strip()) else _build_cc_code(name)
+    with db.transaction() as conn:
+        try:
+            cc_id = conn.insert_and_get_id(
+                "INSERT INTO cc_codes (name, code) VALUES (?, ?)",
+                (name, code),
+            )
+        except DuplicateRecordError:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="CC name or code already exists")
+        row = conn.fetchone("SELECT id, name, code, created_at FROM cc_codes WHERE id = ?", (cc_id,))
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="CC_CODE_CREATED",
+            entity_type="cc_code",
+            entity_id=cc_id,
+            details={"name": name, "code": code},
+        )
+    return CCCodeOption(id=cc_id, name=row["name"], code=row["code"], student_count=0, created_at=str(row["created_at"]))  # type: ignore[index]
+
+
+@router.patch("/cc-codes/{cc_id}", response_model=CCCodeOption)
+def admin_update_cc_code(
+    cc_id: int,
+    payload: AdminCCCodeUpdateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> CCCodeOption:
+    with db.transaction() as conn:
+        existing = conn.fetchone("SELECT id, name, code, created_at FROM cc_codes WHERE id = ?", (cc_id,))
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CC code not found")
+        new_name = payload.name.strip() if payload.name is not None else existing["name"]
+        new_code = validate_cc_code(payload.code) if payload.code is not None else existing["code"]
+        try:
+            conn.execute(
+                "UPDATE cc_codes SET name = ?, code = ? WHERE id = ?",
+                (new_name, new_code, cc_id),
+            )
+        except DuplicateRecordError:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="CC name or code already exists")
+        if new_code != existing["code"]:
+            conn.execute(
+                "UPDATE users SET cc_code = ? WHERE role = 'student' AND UPPER(cc_code) = UPPER(?)",
+                (new_code, existing["code"]),
+            )
+        cnt_row = conn.fetchone(
+            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'student' AND UPPER(cc_code) = UPPER(?)",
+            (new_code,),
+        )
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="CC_CODE_UPDATED",
+            entity_type="cc_code",
+            entity_id=cc_id,
+            details={"old_name": existing["name"], "new_name": new_name, "old_code": existing["code"], "new_code": new_code},
+        )
+    return CCCodeOption(
+        id=cc_id,
+        name=new_name,
+        code=new_code,
+        student_count=int(cnt_row["cnt"]) if cnt_row else 0,
+        created_at=str(existing["created_at"]),
+    )
+
+
+@router.delete("/cc-codes/{cc_id}")
+def admin_delete_cc_code(
+    cc_id: int,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> dict:
+    with db.transaction() as conn:
+        existing = conn.fetchone("SELECT id, name, code FROM cc_codes WHERE id = ?", (cc_id,))
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="CC code not found")
+        cnt = conn.fetchone(
+            "SELECT COUNT(*) AS cnt FROM users WHERE role = 'student' AND UPPER(cc_code) = UPPER(?)",
+            (existing["code"],),
+        )
+        if cnt and int(cnt["cnt"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete CC code while students are assigned to it",
+            )
+        conn.execute("DELETE FROM cc_codes WHERE id = ?", (cc_id,))
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="CC_CODE_DELETED",
+            entity_type="cc_code",
+            entity_id=cc_id,
+            details={"name": existing["name"], "code": existing["code"]},
+        )
+    return {"status": "deleted", "id": cc_id}
+
+
+# --- Admin Student Directory & CC Assignment ---
+@router.get("/students", response_model=list[AdminStudentDetailItem])
+def admin_list_students(
+    _: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> list[AdminStudentDetailItem]:
+    valid_literal = "TRUE" if db.is_postgres else "1"
+    with db.connection() as conn:
+        rows = conn.fetchall(
+            f"""
+            SELECT
+                u.id, u.full_name, u.email, u.phone, u.college_id,
+                c.name AS college_name, u.cc_code, u.qr_token, u.is_active, u.created_at,
+                COUNT(CASE WHEN p.is_valid = {valid_literal} THEN p.id END) AS total_participations,
+                COALESCE(SUM(CASE WHEN p.is_valid = {valid_literal} THEN p.points ELSE 0 END), 0) AS total_points
+            FROM users u
+            LEFT JOIN colleges c ON c.id = u.college_id
+            LEFT JOIN participations p ON p.student_id = u.id
+            WHERE u.role = 'student'
+            GROUP BY u.id, u.full_name, u.email, u.phone, u.college_id, c.name, u.cc_code, u.qr_token, u.is_active, u.created_at
+            ORDER BY u.id DESC
+            """
+        )
+    return [
+        AdminStudentDetailItem(
+            id=int(r["id"]),
+            full_name=r["full_name"],
+            email=r["email"],
+            phone=r["phone"],
+            college_id=int(r["college_id"]) if r["college_id"] is not None else None,
+            college_name=r["college_name"],
+            cc_code=r["cc_code"],
+            qr_token=r["qr_token"],
+            is_active=bool(r["is_active"]),
+            total_participations=int(r["total_participations"]),
+            total_points=int(r["total_points"]),
+            created_at=str(r["created_at"]),
+        )
+        for r in rows
+    ]
+
+
+@router.patch("/students/{student_id}", response_model=AdminStudentDetailItem)
+def admin_update_student(
+    student_id: int,
+    payload: AdminStudentUpdateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> AdminStudentDetailItem:
+    with db.transaction() as conn:
+        existing = conn.fetchone(
+            "SELECT id, full_name, email, phone, college_id, cc_code, qr_token, is_active, created_at FROM users WHERE id = ? AND role = 'student'",
+            (student_id,),
+        )
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found")
+        new_college_id = existing["college_id"]
+        if payload.college_id is not None:
+            col = conn.fetchone("SELECT id FROM colleges WHERE id = ?", (payload.college_id,))
+            if col is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="College not found")
+            new_college_id = int(col["id"])
+        new_cc_code = existing["cc_code"]
+        if payload.cc_code is not None:
+            new_cc_code = validate_cc_code(payload.cc_code) if payload.cc_code.strip() else None
+        conn.execute(
+            "UPDATE users SET college_id = ?, cc_code = ? WHERE id = ?",
+            (new_college_id, new_cc_code, student_id),
+        )
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="STUDENT_UPDATED",
+            entity_type="user",
+            entity_id=student_id,
+            details={"college_id": new_college_id, "cc_code": new_cc_code},
+        )
+    invalidate_user_cache(student_id)
+    cache.invalidate_competition_caches()
+    return next(s for s in admin_list_students(admin, db) if s.id == student_id)
+
+
+# --- Admin-Exclusive Volunteer Directory, Scan Counts & Edit ---
+@router.get("/volunteers", response_model=list[AdminVolunteerDetailItem])
+def admin_list_volunteers(
+    _: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> list[AdminVolunteerDetailItem]:
+    valid_literal = "TRUE" if db.is_postgres else "1"
+    invalid_literal = "FALSE" if db.is_postgres else "0"
+    with db.connection() as conn:
+        vol_rows = conn.fetchall(
+            f"""
+            SELECT
+                u.id, u.full_name, u.email, u.is_active, u.created_at,
+                COUNT(p.id) AS total_scans,
+                COUNT(CASE WHEN p.is_valid = {valid_literal} THEN p.id END) AS valid_scans,
+                COUNT(CASE WHEN p.is_valid = {invalid_literal} THEN p.id END) AS reversed_scans
+            FROM users u
+            LEFT JOIN participations p ON p.volunteer_id = u.id
+            WHERE u.role = 'volunteer'
+            GROUP BY u.id, u.full_name, u.email, u.is_active, u.created_at
+            ORDER BY u.id DESC
+            """
+        )
+        assign_rows = conn.fetchall(
+            """
+            SELECT vga.volunteer_id, g.id AS game_id, g.name AS game_name
+            FROM volunteer_game_assignments vga
+            JOIN games g ON g.id = vga.game_id
+            ORDER BY g.name ASC
+            """
+        )
+    by_vol_ids: dict[int, list[int]] = {}
+    by_vol_names: dict[int, list[str]] = {}
+    for ar in assign_rows:
+        vid = int(ar["volunteer_id"])
+        by_vol_ids.setdefault(vid, []).append(int(ar["game_id"]))
+        by_vol_names.setdefault(vid, []).append(ar["game_name"])
+    return [
+        AdminVolunteerDetailItem(
+            id=int(r["id"]),
+            full_name=r["full_name"],
+            email=r["email"],
+            is_active=bool(r["is_active"]),
+            assigned_game_ids=by_vol_ids.get(int(r["id"]), []),
+            assigned_game_names=by_vol_names.get(int(r["id"]), []),
+            total_scans=int(r["total_scans"]),
+            valid_scans=int(r["valid_scans"]),
+            reversed_scans=int(r["reversed_scans"]),
+            created_at=str(r["created_at"]),
+        )
+        for r in vol_rows
+    ]
+
+
+@router.patch("/volunteers/{volunteer_id}", response_model=AdminVolunteerDetailItem)
+def admin_update_volunteer(
+    volunteer_id: int,
+    payload: AdminVolunteerUpdateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> AdminVolunteerDetailItem:
+    with db.transaction() as conn:
+        existing = conn.fetchone(
+            "SELECT id, full_name, email, password_hash, is_active FROM users WHERE id = ? AND role = 'volunteer'",
+            (volunteer_id,),
+        )
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Volunteer not found")
+        new_name = payload.full_name.strip() if payload.full_name is not None else existing["full_name"]
+        new_email = validate_college_email(payload.email) if payload.email is not None else existing["email"]
+        new_pw_hash = hash_password(payload.password) if payload.password is not None else existing["password_hash"]
+        new_active = bool(existing["is_active"]) if payload.is_active is None else payload.is_active
+        active_val = new_active if db.is_postgres else (1 if new_active else 0)
+        try:
+            conn.execute(
+                "UPDATE users SET full_name = ?, email = ?, password_hash = ?, is_active = ? WHERE id = ?",
+                (new_name, new_email, new_pw_hash, active_val, volunteer_id),
+            )
+        except DuplicateRecordError:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email is already registered")
+        if payload.game_ids is not None:
+            conn.execute("DELETE FROM volunteer_game_assignments WHERE volunteer_id = ?", (volunteer_id,))
+            for gid in payload.game_ids:
+                game = conn.fetchone("SELECT id FROM games WHERE id = ?", (gid,))
+                if game is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Game {gid} not found")
+                conn.execute(
+                    "INSERT INTO volunteer_game_assignments (volunteer_id, game_id) VALUES (?, ?)",
+                    (volunteer_id, gid),
+                )
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="VOLUNTEER_UPDATED",
+            entity_type="user",
+            entity_id=volunteer_id,
+            details={"full_name": new_name, "email": new_email, "is_active": new_active, "game_ids": payload.game_ids},
+        )
+    invalidate_user_cache(volunteer_id)
+    cache.invalidate_competition_caches()
+    return next(v for v in admin_list_volunteers(admin, db) if v.id == volunteer_id)
+
+
+# --- Admin Event Reset (Scores, Participations, Audit Logs) ---
+@router.post("/reset", response_model=AdminResetResponse)
+def admin_reset_event(
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> AdminResetResponse:
+    with db.transaction() as conn:
+        p_row = conn.fetchone("SELECT COUNT(*) AS cnt FROM participations")
+        a_row = conn.fetchone("SELECT COUNT(*) AS cnt FROM audit_logs")
+        p_count = int(p_row["cnt"]) if p_row else 0
+        a_count = int(a_row["cnt"]) if a_row else 0
+        conn.execute("DELETE FROM participations")
+        conn.execute("DELETE FROM audit_logs")
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="EVENT_RESET",
+            entity_type="system",
+            entity_id=None,
+            details={"participations_cleared": p_count, "audit_logs_cleared": a_count},
+        )
+    cache.invalidate_competition_caches()
+    return AdminResetResponse(
+        status="ok",
+        participations_cleared=p_count,
+        audit_logs_cleared=a_count,
+        message=f"Reset complete: cleared {p_count} participation records and {a_count} audit log entries.",
     )

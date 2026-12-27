@@ -3,7 +3,41 @@ import { apiFetch, logout, requireRolePage } from "./api.js";
 requireRolePage("admin");
 
 document.getElementById("logout-btn").addEventListener("click", logout);
-document.getElementById("refresh-btn").addEventListener("click", loadAdminDashboard);
+
+const errorBox = document.getElementById("admin-error");
+const statusBox = document.getElementById("admin-status");
+
+// Cached reference lists for modals and tables
+let cachedColleges = [];
+let cachedCCCodes = [];
+let cachedGames = [];
+let cachedStudents = [];
+let cachedVolunteers = [];
+let activeSection = "home";
+let refreshInFlight = false;
+
+const SECTION_META = {
+  home: {
+    kicker: "01 // HOME & LIVE GRAPH",
+    title: "College Competition Dashboard",
+    subtitle: "Live college graph, rankings, participation records, and winner tracking.",
+  },
+  students: {
+    kicker: "02 // STUDENT & CC CODE MANAGEMENT",
+    title: "Student Navigation",
+    subtitle: "Admin-exclusive CC Code controls and complete registered student directory.",
+  },
+  volunteers: {
+    kicker: "03 // VOLUNTEER & LIVE AUDIT LOG",
+    title: "Volunteer Navigation",
+    subtitle: "Provision accounts, edit volunteer details, and monitor live QR scan activity.",
+  },
+  reset: {
+    kicker: "04 // RESET CONTROL",
+    title: "Reset Navigation",
+    subtitle: "Inspect full student and volunteer details before resetting competition data.",
+  },
+};
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -14,109 +48,472 @@ function escapeHtml(str) {
     .replaceAll("'", "&#39;");
 }
 
-async function loadAdminDashboard() {
-  const errorBox = document.getElementById("admin-error");
-  const winnerBanner = document.getElementById("winner-banner");
+function showError(message) {
+  errorBox.textContent = message;
+  errorBox.classList.remove("hidden");
+  statusBox.classList.add("hidden");
+}
+
+function showStatus(message) {
+  statusBox.textContent = message;
+  statusBox.classList.remove("hidden");
   errorBox.classList.add("hidden");
+}
 
-  try {
-    const [dashboard, recordsData, auditLogs] = await Promise.all([
-      apiFetch("/api/v1/admin/dashboard"),
-      apiFetch("/api/v1/admin/leaderboard/students"),
-      apiFetch("/api/v1/admin/audit-logs"),
-    ]);
+function clearBanners() {
+  errorBox.classList.add("hidden");
+  statusBox.classList.add("hidden");
+}
 
-    document.getElementById("stat-colleges").textContent = dashboard.total_participating_colleges;
-    document.getElementById("stat-students").textContent = dashboard.total_registered_students;
-    document.getElementById("stat-games").textContent = dashboard.total_games;
-    document.getElementById("stat-participations").textContent = dashboard.total_participation_records;
-    document.getElementById("stat-points").textContent = dashboard.total_points_distributed;
+function formatTime(value) {
+  if (!value) return "—";
+  return String(value).replace("T", " ").slice(0, 19);
+}
 
-    const w = dashboard.winner_status;
-    winnerBanner.classList.remove("hidden", "alert-success", "alert-warning");
-    if (w.status === "tie") {
-      winnerBanner.classList.add("alert-warning");
-      winnerBanner.innerHTML = `<strong>Tie Detected:</strong> ${escapeHtml(w.message)}<br><small>${escapeHtml(w.tie_breaking_rule)}</small>`;
-    } else if (w.status === "winner_declared" && w.winning_college) {
-      winnerBanner.classList.add("alert-success");
-      winnerBanner.innerHTML = `<strong>Leading / Winning College:</strong> ${escapeHtml(w.winning_college.college_name)} (${w.highest_points} points)`;
+// --- Top-Left Menu Drawer & Section Routing ---
+const menuBtn = document.getElementById("admin-menu-btn");
+const menuCloseBtn = document.getElementById("admin-menu-close");
+const navDrawer = document.getElementById("admin-nav-drawer");
+const navBackdrop = document.getElementById("admin-nav-backdrop");
+const navItems = Array.from(document.querySelectorAll(".drawer-nav-item[data-section]"));
+const sectionPanels = Array.from(document.querySelectorAll("[data-section-panel]"));
+
+function setMenuOpen(isOpen) {
+  navDrawer.classList.toggle("is-open", isOpen);
+  navDrawer.setAttribute("aria-hidden", String(!isOpen));
+  navBackdrop.classList.toggle("hidden", !isOpen);
+  menuBtn.setAttribute("aria-expanded", String(isOpen));
+}
+
+function showSection(sectionKey, updateHash = true) {
+  const target = SECTION_META[sectionKey] ? sectionKey : "home";
+  activeSection = target;
+  document.getElementById("admin-page-kicker").textContent = SECTION_META[target].kicker;
+  document.getElementById("admin-page-title").textContent = SECTION_META[target].title;
+  document.getElementById("admin-page-subtitle").textContent = SECTION_META[target].subtitle;
+
+  sectionPanels.forEach((panel) => {
+    panel.classList.toggle("hidden", panel.getAttribute("data-section-panel") !== target);
+  });
+
+  navItems.forEach((btn) => {
+    const active = btn.getAttribute("data-section") === target;
+    btn.classList.toggle("is-active", active);
+    if (active) {
+      btn.setAttribute("aria-current", "page");
     } else {
-      winnerBanner.classList.add("alert-warning");
-      winnerBanner.textContent = w.message;
+      btn.removeAttribute("aria-current");
     }
+  });
 
-    const lbBody = document.getElementById("college-leaderboard-tbody");
-    if (!dashboard.college_leaderboard || dashboard.college_leaderboard.length === 0) {
-      lbBody.innerHTML = '<tr><td colspan="5" class="muted">No colleges registered.</td></tr>';
-    } else {
-      lbBody.innerHTML = dashboard.college_leaderboard
-        .map((c) => `
+  if (updateHash && window.location.hash !== `#${target}`) {
+    window.history.replaceState(null, "", `#${target}`);
+  }
+
+  refreshAllData(false);
+}
+
+menuBtn.addEventListener("click", () => setMenuOpen(!navDrawer.classList.contains("is-open")));
+menuCloseBtn.addEventListener("click", () => setMenuOpen(false));
+navBackdrop.addEventListener("click", () => setMenuOpen(false));
+
+navItems.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    clearBanners();
+    showSection(btn.getAttribute("data-section"));
+    setMenuOpen(false);
+  });
+});
+
+window.addEventListener("hashchange", () => {
+  showSection(window.location.hash.replace(/^#/, ""), false);
+});
+
+// --- Modal Helpers ---
+function openModal(id) {
+  document.getElementById(id).classList.remove("hidden");
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add("hidden");
+}
+
+function isAnyModalOpen() {
+  return Boolean(document.querySelector(".env-modal-backdrop:not(.hidden)"));
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (navDrawer.classList.contains("is-open")) {
+      setMenuOpen(false);
+      menuBtn.focus();
+    }
+    document.querySelectorAll(".env-modal-backdrop:not(.hidden)").forEach((m) => m.classList.add("hidden"));
+  }
+});
+
+// Click backdrop to close non-destructive modals
+["modal-volunteer-created", "modal-edit-cc", "modal-edit-student", "modal-edit-volunteer"].forEach((id) => {
+  const el = document.getElementById(id);
+  el.addEventListener("click", (e) => {
+    if (e.target === el) closeModal(id);
+  });
+});
+
+// --- Live College SVG Bar Graph ---
+function renderLiveCollegeGraph(colleges, winnerStatus) {
+  const container = document.getElementById("live-college-graph");
+  const updatedEl = document.getElementById("live-graph-updated");
+  updatedEl.textContent = `UPDATED ${new Date().toLocaleTimeString()}`;
+
+  if (!colleges || colleges.length === 0) {
+    container.innerHTML = '<p class="muted">No colleges registered yet.</p>';
+    return;
+  }
+
+  const maxPoints = Math.max(10, ...colleges.map((c) => Number(c.total_points) || 0));
+  const topPoints = Math.max(...colleges.map((c) => Number(c.total_points) || 0));
+  const isTie = Boolean(winnerStatus && winnerStatus.is_tie && topPoints > 0);
+  const winningId = winnerStatus && winnerStatus.winning_college ? winnerStatus.winning_college.college_id : null;
+
+  const rowHeight = 56;
+  const labelWidth = 175;
+  const rightPad = 140;
+  const viewW = 760;
+  const barMaxW = viewW - labelWidth - rightPad;
+  const viewH = colleges.length * rowHeight + 34;
+
+  const rowsSvg = colleges
+    .map((c, idx) => {
+      const pts = Number(c.total_points) || 0;
+      const pct = maxPoints > 0 ? pts / maxPoints : 0;
+      const barW = Math.max(pts > 0 ? 18 : 4, Math.round(pct * barMaxW));
+      const y = idx * rowHeight + 24;
+      const isLeader = topPoints > 0 && (c.college_id === winningId || (isTie && pts === topPoints));
+      const fill = isLeader ? "url(#env-bar-gold)" : "url(#env-bar-blaze)";
+      const badgeText = isLeader ? (isTie ? "TIE LEADER" : "WINNING") : `#${c.rank}`;
+      const badgeFill = isLeader ? "#FFD60A" : "rgba(255,140,0,0.22)";
+      const badgeTextColor = isLeader ? "#070404" : "#FFD60A";
+      const displayName = c.college_name.length > 21 ? `${c.college_name.slice(0, 19)}…` : c.college_name;
+
+      return `
+        <g class="live-graph-row ${isLeader ? "is-leader" : ""}" transform="translate(0, ${y})">
+          <text x="0" y="13" fill="#FFFDF7" font-family="Space Grotesk, sans-serif" font-size="13" font-weight="700">${escapeHtml(displayName)}</text>
+          <text x="0" y="29" fill="#C2A89C" font-family="JetBrains Mono, monospace" font-size="10">${escapeHtml(c.college_code)} · ${c.total_participating_students} std · ${c.total_game_participations} plays</text>
+          <rect x="${labelWidth}" y="4" width="${barMaxW}" height="24" rx="4" fill="rgba(255,255,255,0.06)" stroke="rgba(255,140,0,0.22)" stroke-width="1" />
+          <rect class="live-graph-bar" x="${labelWidth}" y="4" width="${barW}" height="24" rx="4" fill="${fill}" />
+          <text x="${labelWidth + barW + 10}" y="20" fill="${isLeader ? "#FFD60A" : "#FFFDF7"}" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700">${pts} pts</text>
+          <rect x="${viewW - 82}" y="6" width="80" height="20" rx="3" fill="${badgeFill}" />
+          <text x="${viewW - 42}" y="20" text-anchor="middle" fill="${badgeTextColor}" font-family="JetBrains Mono, monospace" font-size="10" font-weight="700">${escapeHtml(badgeText)}</text>
+        </g>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <svg class="live-graph-svg" viewBox="0 0 ${viewW} ${viewH}" role="img" aria-label="Live college points bar chart">
+      <defs>
+        <linearGradient id="env-bar-gold" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#FF8C00" />
+          <stop offset="55%" stop-color="#FFD60A" />
+          <stop offset="100%" stop-color="#FFF59D" />
+        </linearGradient>
+        <linearGradient id="env-bar-blaze" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#FF1744" />
+          <stop offset="65%" stop-color="#FF3D00" />
+          <stop offset="100%" stop-color="#FF8C00" />
+        </linearGradient>
+      </defs>
+      <text x="${labelWidth}" y="12" fill="#C2A89C" font-family="JetBrains Mono, monospace" font-size="10">0 PTS</text>
+      <text x="${labelWidth + barMaxW}" y="12" text-anchor="end" fill="#C2A89C" font-family="JetBrains Mono, monospace" font-size="10">SCALE: ${maxPoints} PTS</text>
+      ${rowsSvg}
+    </svg>
+  `;
+}
+
+// --- Render Helpers ---
+function renderHome(dashboard, recordsData) {
+  document.getElementById("stat-colleges").textContent = dashboard.total_participating_colleges;
+  document.getElementById("stat-students").textContent = dashboard.total_registered_students;
+  document.getElementById("stat-games").textContent = dashboard.total_games;
+  document.getElementById("stat-participations").textContent = dashboard.total_participation_records;
+  document.getElementById("stat-points").textContent = dashboard.total_points_distributed;
+
+  const winnerBanner = document.getElementById("winner-banner");
+  const w = dashboard.winner_status;
+  winnerBanner.classList.remove("hidden", "alert-success", "alert-warning");
+  if (w.status === "tie") {
+    winnerBanner.classList.add("alert-warning");
+    winnerBanner.innerHTML = `<strong>Tie Detected:</strong> ${escapeHtml(w.message)}<br><small>${escapeHtml(w.tie_breaking_rule)}</small>`;
+  } else if (w.status === "winner_declared" && w.winning_college) {
+    winnerBanner.classList.add("alert-success");
+    winnerBanner.innerHTML = `<strong>Currently Winning College:</strong> ${escapeHtml(w.winning_college.college_name)} (${w.highest_points} points)`;
+  } else {
+    winnerBanner.classList.add("alert-warning");
+    winnerBanner.textContent = w.message;
+  }
+
+  renderLiveCollegeGraph(dashboard.college_leaderboard, w);
+
+  const lbBody = document.getElementById("college-leaderboard-tbody");
+  if (!dashboard.college_leaderboard || dashboard.college_leaderboard.length === 0) {
+    lbBody.innerHTML = '<tr><td colspan="5" class="muted">No colleges registered.</td></tr>';
+  } else {
+    lbBody.innerHTML = dashboard.college_leaderboard
+      .map((c) => `
+        <tr>
+          <td><strong>#${c.rank}</strong></td>
+          <td>${escapeHtml(c.college_name)} <span class="muted">(${escapeHtml(c.college_code)})</span></td>
+          <td><strong>${c.total_points}</strong></td>
+          <td>${c.total_participating_students}</td>
+          <td>${c.total_game_participations}</td>
+        </tr>
+      `)
+      .join("");
+  }
+
+  const recBody = document.getElementById("individual-records-tbody");
+  if (!recordsData.records || recordsData.records.length === 0) {
+    recBody.innerHTML = '<tr><td colspan="8" class="muted">No participation records yet.</td></tr>';
+  } else {
+    recBody.innerHTML = recordsData.records
+      .map((r) => {
+        const resultLabel = r.result === "winner" ? "Winner" : "Participated";
+        const statusPill = r.is_valid
+          ? '<span class="pill pill-winner">Valid</span>'
+          : '<span class="pill pill-invalid">Reversed</span>';
+        const toggleLabel = r.is_valid ? "Reverse" : "Restore";
+        const nextResult = r.result === "winner" ? "participant" : "winner";
+        const switchLabel = r.result === "winner" ? "Set 5 pts" : "Set Winner (10)";
+        return `
           <tr>
-            <td><strong>#${c.rank}</strong></td>
-            <td>${escapeHtml(c.college_name)} <span class="muted">(${escapeHtml(c.college_code)})</span></td>
-            <td><strong>${c.total_points}</strong></td>
-            <td>${c.total_participating_students}</td>
-            <td>${c.total_game_participations}</td>
+            <td>${escapeHtml(r.student_name)}</td>
+            <td>${escapeHtml(r.college_name)}</td>
+            <td>${escapeHtml(r.game_name)}</td>
+            <td>${resultLabel}</td>
+            <td><strong>${r.is_valid ? r.points : 0}</strong></td>
+            <td>${statusPill}</td>
+            <td>${escapeHtml(r.volunteer_name)}</td>
+            <td class="inline-actions">
+              <button class="btn btn-secondary btn-sm" data-action="toggle-valid" data-id="${r.participation_id}" data-valid="${!r.is_valid}">${toggleLabel}</button>
+              <button class="btn btn-secondary btn-sm" data-action="switch-result" data-id="${r.participation_id}" data-result="${nextResult}">${switchLabel}</button>
+            </td>
           </tr>
-        `)
-        .join("");
-    }
-
-    const recBody = document.getElementById("individual-records-tbody");
-    if (!recordsData.records || recordsData.records.length === 0) {
-      recBody.innerHTML = '<tr><td colspan="8" class="muted">No participation records yet.</td></tr>';
-    } else {
-      recBody.innerHTML = recordsData.records
-        .map((r) => {
-          const resultLabel = r.result === "winner" ? "Winner" : "Participated";
-          const statusPill = r.is_valid
-            ? '<span class="pill pill-winner">Valid</span>'
-            : '<span class="pill pill-invalid">Reversed</span>';
-          const toggleLabel = r.is_valid ? "Reverse" : "Restore";
-          const nextResult = r.result === "winner" ? "participant" : "winner";
-          const switchLabel = r.result === "winner" ? "Set 5 pts" : "Set Winner (10)";
-          return `
-            <tr>
-              <td>${escapeHtml(r.student_name)}</td>
-              <td>${escapeHtml(r.college_name)}</td>
-              <td>${escapeHtml(r.game_name)}</td>
-              <td>${resultLabel}</td>
-              <td><strong>${r.is_valid ? r.points : 0}</strong></td>
-              <td>${statusPill}</td>
-              <td>${escapeHtml(r.volunteer_name)}</td>
-              <td>
-                <button class="btn btn-secondary btn-sm" data-action="toggle-valid" data-id="${r.participation_id}" data-valid="${!r.is_valid}">${toggleLabel}</button>
-                <button class="btn btn-secondary btn-sm" data-action="switch-result" data-id="${r.participation_id}" data-result="${nextResult}">${switchLabel}</button>
-              </td>
-            </tr>
-          `;
-        })
-        .join("");
-    }
-
-    const auditBody = document.getElementById("audit-logs-tbody");
-    if (!auditLogs || auditLogs.length === 0) {
-      auditBody.innerHTML = '<tr><td colspan="5" class="muted">No audit logs yet.</td></tr>';
-    } else {
-      auditBody.innerHTML = auditLogs
-        .slice(0, 20)
-        .map((a) => `
-          <tr>
-            <td>${escapeHtml(a.created_at)}</td>
-            <td>${escapeHtml(a.actor_name || "System")}</td>
-            <td><code>${escapeHtml(a.action)}</code></td>
-            <td>${escapeHtml(a.entity_type)} #${a.entity_id ?? "-"}</td>
-            <td><code>${escapeHtml(JSON.stringify(a.details))}</code></td>
-          </tr>
-        `)
-        .join("");
-    }
-  } catch (err) {
-    errorBox.textContent = err.message || "Failed to load admin dashboard";
-    errorBox.classList.remove("hidden");
+        `;
+      })
+      .join("");
   }
 }
 
+function renderCCCodes(ccCodes) {
+  const tbody = document.getElementById("cc-codes-tbody");
+  if (!ccCodes || ccCodes.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="4" class="muted">No CC codes configured.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = ccCodes
+    .map((cc) => `
+      <tr>
+        <td><strong>${escapeHtml(cc.name)}</strong></td>
+        <td class="mono">${escapeHtml(cc.code)}</td>
+        <td class="mono">${cc.student_count}</td>
+        <td class="inline-actions">
+          <button class="btn btn-secondary btn-sm" type="button" data-cc-action="edit" data-id="${cc.id}">Edit</button>
+          <button class="btn btn-danger btn-sm" type="button" data-cc-action="delete" data-id="${cc.id}" ${cc.student_count > 0 ? 'title="Cannot delete while students are assigned"' : ""}>Delete</button>
+        </td>
+      </tr>
+    `)
+    .join("");
+}
+
+function renderStudentsTables(students) {
+  document.getElementById("students-count-pill").textContent = `${students.length} STUDENTS`;
+  document.getElementById("reset-students-count").textContent = `${students.length} STUDENTS`;
+
+  const adminBody = document.getElementById("admin-students-tbody");
+  const resetBody = document.getElementById("reset-students-tbody");
+
+  if (!students || students.length === 0) {
+    adminBody.innerHTML = '<tr><td colspan="10" class="muted">No students registered yet.</td></tr>';
+    resetBody.innerHTML = '<tr><td colspan="10" class="muted">No students registered yet.</td></tr>';
+    return;
+  }
+
+  adminBody.innerHTML = students
+    .map((s, idx) => `
+      <tr>
+        <td class="mono">${idx + 1}</td>
+        <td><strong>${escapeHtml(s.full_name)}</strong></td>
+        <td class="mono">${escapeHtml(s.email)}</td>
+        <td class="mono">${escapeHtml(s.phone || "—")}</td>
+        <td>${escapeHtml(s.college_name || "—")}</td>
+        <td class="mono">${escapeHtml(s.cc_code || "—")}</td>
+        <td class="mono">${escapeHtml(s.qr_token || "—")}</td>
+        <td class="mono">${s.total_participations}</td>
+        <td class="mono"><strong>${s.total_points}</strong></td>
+        <td><button class="btn btn-secondary btn-sm" type="button" data-student-edit="${s.id}">Edit</button></td>
+      </tr>
+    `)
+    .join("");
+
+  resetBody.innerHTML = students
+    .map((s, idx) => `
+      <tr>
+        <td class="mono">${idx + 1}</td>
+        <td><strong>${escapeHtml(s.full_name)}</strong></td>
+        <td class="mono">${escapeHtml(s.email)}</td>
+        <td class="mono">${escapeHtml(s.phone || "—")}</td>
+        <td>${escapeHtml(s.college_name || "—")}</td>
+        <td class="mono">${escapeHtml(s.cc_code || "—")}</td>
+        <td class="mono">${escapeHtml(s.qr_token || "—")}</td>
+        <td class="mono">${s.total_participations}</td>
+        <td class="mono"><strong>${s.total_points}</strong></td>
+        <td>${s.is_active ? '<span class="pill pill-winner">Active</span>' : '<span class="pill pill-invalid">Disabled</span>'}</td>
+      </tr>
+    `)
+    .join("");
+}
+
+function renderVolunteersTables(volunteers, recordsData, auditLogs) {
+  document.getElementById("volunteers-count-pill").textContent = `${volunteers.length} VOLUNTEERS`;
+  document.getElementById("reset-volunteers-count").textContent = `${volunteers.length} VOLUNTEERS`;
+
+  const volBody = document.getElementById("admin-volunteers-tbody");
+  const resetVolBody = document.getElementById("reset-volunteers-tbody");
+
+  if (!volunteers || volunteers.length === 0) {
+    volBody.innerHTML = '<tr><td colspan="9" class="muted">No volunteers created yet.</td></tr>';
+    resetVolBody.innerHTML = '<tr><td colspan="9" class="muted">No volunteers created yet.</td></tr>';
+  } else {
+    volBody.innerHTML = volunteers
+      .map((v, idx) => `
+        <tr>
+          <td class="mono">${idx + 1}</td>
+          <td><strong>${escapeHtml(v.full_name)}</strong></td>
+          <td class="mono">${escapeHtml(v.email)}</td>
+          <td>${v.assigned_game_names.length ? escapeHtml(v.assigned_game_names.join(", ")) : '<span class="muted">None</span>'}</td>
+          <td class="mono"><strong>${v.total_scans}</strong></td>
+          <td class="mono">${v.valid_scans}</td>
+          <td class="mono">${v.reversed_scans}</td>
+          <td>${v.is_active ? '<span class="pill pill-winner">Active</span>' : '<span class="pill pill-invalid">Disabled</span>'}</td>
+          <td><button class="btn btn-secondary btn-sm" type="button" data-vol-edit="${v.id}">Edit</button></td>
+        </tr>
+      `)
+      .join("");
+
+    resetVolBody.innerHTML = volunteers
+      .map((v, idx) => `
+        <tr>
+          <td class="mono">${idx + 1}</td>
+          <td><strong>${escapeHtml(v.full_name)}</strong></td>
+          <td class="mono">${escapeHtml(v.email)}</td>
+          <td>${v.assigned_game_names.length ? escapeHtml(v.assigned_game_names.join(", ")) : '<span class="muted">None</span>'}</td>
+          <td class="mono"><strong>${v.total_scans}</strong></td>
+          <td class="mono">${v.valid_scans}</td>
+          <td class="mono">${v.reversed_scans}</td>
+          <td>${v.is_active ? '<span class="pill pill-winner">Active</span>' : '<span class="pill pill-invalid">Disabled</span>'}</td>
+          <td class="mono">${escapeHtml(formatTime(v.created_at))}</td>
+        </tr>
+      `)
+      .join("");
+  }
+
+  const scanBody = document.getElementById("volunteer-audit-scans-tbody");
+  if (!recordsData.records || recordsData.records.length === 0) {
+    scanBody.innerHTML = '<tr><td colspan="9" class="muted">No student QR scans recorded yet.</td></tr>';
+  } else {
+    scanBody.innerHTML = recordsData.records
+      .map((r) => `
+        <tr>
+          <td class="mono">${escapeHtml(formatTime(r.created_at))}</td>
+          <td><strong>${escapeHtml(r.volunteer_name)}</strong></td>
+          <td>${escapeHtml(r.student_name)}</td>
+          <td class="mono">${escapeHtml(r.student_email)}</td>
+          <td>${escapeHtml(r.college_name)}</td>
+          <td>${escapeHtml(r.game_name)}</td>
+          <td>${r.result === "winner" ? "Winner" : "Participant"}</td>
+          <td class="mono"><strong>${r.is_valid ? r.points : 0}</strong></td>
+          <td>${r.is_valid ? '<span class="pill pill-winner">Valid</span>' : '<span class="pill pill-invalid">Reversed</span>'}</td>
+        </tr>
+      `)
+      .join("");
+  }
+
+  const auditBody = document.getElementById("audit-logs-tbody");
+  if (!auditLogs || auditLogs.length === 0) {
+    auditBody.innerHTML = '<tr><td colspan="5" class="muted">No audit logs yet.</td></tr>';
+  } else {
+    auditBody.innerHTML = auditLogs
+      .slice(0, 50)
+      .map((a) => `
+        <tr>
+          <td class="mono">${escapeHtml(formatTime(a.created_at))}</td>
+          <td>${escapeHtml(a.actor_name || "System")}</td>
+          <td><code>${escapeHtml(a.action)}</code></td>
+          <td>${escapeHtml(a.entity_type)} #${escapeHtml(a.entity_id ?? "-")}</td>
+          <td><code>${escapeHtml(JSON.stringify(a.details))}</code></td>
+        </tr>
+      `)
+      .join("");
+  }
+}
+
+function populateGameSelects(games) {
+  const html = games
+    .map((g) => `<option value="${g.game_id}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
+    .join("");
+  const createSelect = document.getElementById("vol-games");
+  const editSelect = document.getElementById("edit-vol-games");
+  const prevCreate = new Set(Array.from(createSelect.selectedOptions).map((o) => o.value));
+  createSelect.innerHTML = html;
+  Array.from(createSelect.options).forEach((o) => {
+    o.selected = prevCreate.has(o.value);
+  });
+  editSelect.innerHTML = html;
+}
+
+// --- Data Loader ---
+async function refreshAllData(showErrors = true) {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    const [dashboard, recordsData, auditLogs, colleges, ccCodes, games, students, volunteers] = await Promise.all([
+      apiFetch("/api/v1/admin/dashboard"),
+      apiFetch("/api/v1/admin/leaderboard/students"),
+      apiFetch("/api/v1/admin/audit-logs"),
+      apiFetch("/api/v1/auth/colleges"),
+      apiFetch("/api/v1/admin/cc-codes"),
+      apiFetch("/api/v1/admin/games"),
+      apiFetch("/api/v1/admin/students"),
+      apiFetch("/api/v1/admin/volunteers"),
+    ]);
+
+    cachedColleges = colleges;
+    cachedCCCodes = ccCodes;
+    cachedGames = games;
+    cachedStudents = students;
+    cachedVolunteers = volunteers;
+
+    renderHome(dashboard, recordsData);
+    renderCCCodes(ccCodes);
+    renderStudentsTables(students);
+    renderVolunteersTables(volunteers, recordsData, auditLogs);
+    populateGameSelects(games);
+  } catch (err) {
+    if (showErrors) {
+      showError(err.message || "Failed to load admin data");
+    }
+  } finally {
+    refreshInFlight = false;
+  }
+}
+
+document.getElementById("refresh-btn").addEventListener("click", () => {
+  clearBanners();
+  refreshAllData(true);
+});
+
+// --- Individual Participation Actions (Reverse / Switch Result) ---
 document.getElementById("individual-records-tbody").addEventListener("click", async (e) => {
   const btn = e.target.closest("button[data-action]");
   if (!btn) return;
@@ -133,150 +530,256 @@ document.getElementById("individual-records-tbody").addEventListener("click", as
       method: "PATCH",
       body: JSON.stringify(payload),
     });
-    await loadAdminDashboard();
-
-// --- Admin Create Student / Volunteer ---
-const newRoleSelect = document.getElementById("new-role");
-const newCollegeWrap = document.getElementById("new-college-wrap");
-const newGamesWrap = document.getElementById("new-games-wrap");
-const newCollegeSelect = document.getElementById("new-college");
-const newGamesSelect = document.getElementById("new-games");
-const createUserAlert = document.getElementById("create-user-alert");
-
-async function loadUserCreationOptions() {
-  try {
-    const [colleges, games] = await Promise.all([
-      apiFetch("/api/v1/auth/colleges"),
-      apiFetch("/api/v1/admin/games"),
-    ]);
-    newCollegeSelect.innerHTML = colleges
-      .map((c) => `<option value="${c.id}">${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`)
-      .join("");
-    newGamesSelect.innerHTML = games
-      .map((g) => `<option value="${g.game_id}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
-      .join("");
-  } catch (_) {}
-}
-
-newRoleSelect.addEventListener("change", () => {
-  const isVolunteer = newRoleSelect.value === "volunteer";
-  newCollegeWrap.classList.toggle("hidden", isVolunteer);
-  newGamesWrap.classList.toggle("hidden", !isVolunteer);
+    showStatus("Participation record updated.");
+    await refreshAllData(true);
+  } catch (err) {
+    showError(err.message || "Failed to update record");
+  }
 });
 
-document.getElementById("create-user-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  createUserAlert.classList.add("hidden");
+// --- CC Code CRUD ---
+const ccAlert = document.getElementById("cc-alert");
+function showCcAlert(msg, type = "success") {
+  ccAlert.className = `alert alert-${type}`;
+  ccAlert.textContent = msg;
+  ccAlert.classList.remove("hidden");
+}
 
-  const role = newRoleSelect.value;
+document.getElementById("create-cc-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  ccAlert.classList.add("hidden");
   const payload = {
-    full_name: document.getElementById("new-name").value.trim(),
-    email: document.getElementById("new-email").value.trim(),
-    password: document.getElementById("new-password").value,
-    role,
+    name: document.getElementById("cc-name-input").value.trim(),
+    code: document.getElementById("cc-code-input").value.trim() || null,
   };
-  if (role === "student") {
-    payload.college_id = Number(newCollegeSelect.value);
-  } else {
-    payload.game_ids = Array.from(newGamesSelect.selectedOptions).map((opt) => Number(opt.value));
+  try {
+    const created = await apiFetch("/api/v1/admin/cc-codes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showCcAlert(`Added CC Code: ${created.name} (${created.code})`, "success");
+    e.target.reset();
+    await refreshAllData(true);
+  } catch (err) {
+    showCcAlert(err.message || "Failed to create CC code", "error");
   }
+});
+
+document.getElementById("cc-codes-tbody").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-cc-action]");
+  if (!btn) return;
+  const id = Number(btn.getAttribute("data-id"));
+  const action = btn.getAttribute("data-cc-action");
+  const cc = cachedCCCodes.find((item) => item.id === id);
+  if (!cc) return;
+
+  if (action === "edit") {
+    document.getElementById("edit-cc-id").value = String(cc.id);
+    document.getElementById("edit-cc-name").value = cc.name;
+    document.getElementById("edit-cc-code").value = cc.code;
+    openModal("modal-edit-cc");
+  } else if (action === "delete") {
+    ccAlert.classList.add("hidden");
+    try {
+      await apiFetch(`/api/v1/admin/cc-codes/${id}`, { method: "DELETE" });
+      showCcAlert(`Deleted CC Code ${cc.code}.`, "success");
+      await refreshAllData(true);
+    } catch (err) {
+      showCcAlert(err.message || "Failed to delete CC code", "error");
+    }
+  }
+});
+
+document.getElementById("cancel-edit-cc-btn").addEventListener("click", () => closeModal("modal-edit-cc"));
+document.getElementById("edit-cc-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("edit-cc-id").value;
+  try {
+    const updated = await apiFetch(`/api/v1/admin/cc-codes/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: document.getElementById("edit-cc-name").value.trim(),
+        code: document.getElementById("edit-cc-code").value.trim(),
+      }),
+    });
+    closeModal("modal-edit-cc");
+    showCcAlert(`Updated CC Code: ${updated.name} (${updated.code})`, "success");
+    await refreshAllData(true);
+  } catch (err) {
+    showCcAlert(err.message || "Failed to update CC code", "error");
+  }
+});
+
+// --- Edit Student Modal ---
+document.getElementById("admin-students-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-student-edit]");
+  if (!btn) return;
+  const id = Number(btn.getAttribute("data-student-edit"));
+  const s = cachedStudents.find((item) => item.id === id);
+  if (!s) return;
+
+  document.getElementById("edit-student-id").value = String(s.id);
+  document.getElementById("edit-student-meta").textContent = `${s.full_name} — ${s.email}`;
+
+  const collegeSel = document.getElementById("edit-student-college");
+  collegeSel.innerHTML = cachedColleges
+    .map((c) => `<option value="${c.id}" ${c.id === s.college_id ? "selected" : ""}>${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`)
+    .join("");
+
+  const ccSel = document.getElementById("edit-student-cc");
+  const ccOptions = cachedCCCodes
+    .map((cc) => `<option value="${escapeHtml(cc.code)}" ${(s.cc_code || "").toUpperCase() === cc.code.toUpperCase() ? "selected" : ""}>${escapeHtml(cc.name)} (${escapeHtml(cc.code)})</option>`)
+    .join("");
+  ccSel.innerHTML = `<option value="">— None —</option>${ccOptions}`;
+  openModal("modal-edit-student");
+});
+
+document.getElementById("cancel-edit-student-btn").addEventListener("click", () => closeModal("modal-edit-student"));
+document.getElementById("edit-student-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = document.getElementById("edit-student-id").value;
+  try {
+    await apiFetch(`/api/v1/admin/students/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        college_id: Number(document.getElementById("edit-student-college").value),
+        cc_code: document.getElementById("edit-student-cc").value,
+      }),
+    });
+    closeModal("modal-edit-student");
+    showStatus("Student college / CC assignment updated.");
+    await refreshAllData(true);
+  } catch (err) {
+    showError(err.message || "Failed to update student");
+  }
+});
+
+// --- Create Volunteer Account + Confirmation Modal ---
+const createVolAlert = document.getElementById("create-volunteer-alert");
+document.getElementById("close-vol-created-btn").addEventListener("click", () => closeModal("modal-volunteer-created"));
+
+document.getElementById("create-volunteer-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  createVolAlert.classList.add("hidden");
+
+  const fullName = document.getElementById("vol-name").value.trim();
+  const email = document.getElementById("vol-email").value.trim();
+  const password = document.getElementById("vol-password").value;
+  const gameSelect = document.getElementById("vol-games");
+  const gameIds = Array.from(gameSelect.selectedOptions).map((opt) => Number(opt.value));
+  const selectedGameNames = Array.from(gameSelect.selectedOptions).map((opt) => opt.textContent);
 
   try {
     const created = await apiFetch("/api/v1/admin/users", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        full_name: fullName,
+        email,
+        password,
+        role: "volunteer",
+        game_ids: gameIds,
+      }),
     });
-    createUserAlert.className = "alert alert-success";
-    createUserAlert.textContent =
-      created.role === "student"
-        ? `Created student ${created.full_name} (QR: ${created.qr_token})`
-        : `Created volunteer ${created.full_name} (Assigned games: ${created.assigned_game_ids.length})`;
-    createUserAlert.classList.remove("hidden");
+
+    document.getElementById("created-vol-name").textContent = created.full_name;
+    document.getElementById("created-vol-email").textContent = created.email;
+    document.getElementById("created-vol-password").textContent = password;
+    document.getElementById("created-vol-games").textContent = selectedGameNames.length
+      ? selectedGameNames.join(", ")
+      : "None assigned yet";
+    openModal("modal-volunteer-created");
+
     e.target.reset();
-    newRoleSelect.dispatchEvent(new Event("change"));
-    await loadAdminDashboard();
+    await refreshAllData(true);
   } catch (err) {
-    createUserAlert.className = "alert alert-error";
-    createUserAlert.textContent = err.message || "Failed to create account";
-    createUserAlert.classList.remove("hidden");
+    createVolAlert.className = "alert alert-error";
+    createVolAlert.textContent = err.message || "Failed to create volunteer account";
+    createVolAlert.classList.remove("hidden");
   }
 });
 
-loadUserCreationOptions();
-  } catch (err) {
-    const errorBox = document.getElementById("admin-error");
-    errorBox.textContent = err.message || "Failed to update record";
-    errorBox.classList.remove("hidden");
-  }
+// --- Edit Volunteer Modal ---
+document.getElementById("admin-volunteers-tbody").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-vol-edit]");
+  if (!btn) return;
+  const id = Number(btn.getAttribute("data-vol-edit"));
+  const v = cachedVolunteers.find((item) => item.id === id);
+  if (!v) return;
+
+  document.getElementById("edit-vol-id").value = String(v.id);
+  document.getElementById("edit-vol-name").value = v.full_name;
+  document.getElementById("edit-vol-email").value = v.email;
+  document.getElementById("edit-vol-password").value = "";
+  document.getElementById("edit-vol-active").value = v.is_active ? "true" : "false";
+
+  const assignedSet = new Set(v.assigned_game_ids.map(String));
+  const editGames = document.getElementById("edit-vol-games");
+  editGames.innerHTML = cachedGames
+    .map((g) => `<option value="${g.game_id}" ${assignedSet.has(String(g.game_id)) ? "selected" : ""}>${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
+    .join("");
+  openModal("modal-edit-volunteer");
 });
 
-loadAdminDashboard();
-
-// --- Admin Create Student / Volunteer ---
-const newRoleSelect = document.getElementById("new-role");
-const newCollegeWrap = document.getElementById("new-college-wrap");
-const newGamesWrap = document.getElementById("new-games-wrap");
-const newCollegeSelect = document.getElementById("new-college");
-const newGamesSelect = document.getElementById("new-games");
-const createUserAlert = document.getElementById("create-user-alert");
-
-async function loadUserCreationOptions() {
-  try {
-    const [colleges, games] = await Promise.all([
-      apiFetch("/api/v1/auth/colleges"),
-      apiFetch("/api/v1/admin/games"),
-    ]);
-    newCollegeSelect.innerHTML = colleges
-      .map((c) => `<option value="${c.id}">${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`)
-      .join("");
-    newGamesSelect.innerHTML = games
-      .map((g) => `<option value="${g.game_id}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
-      .join("");
-  } catch (_) {}
-}
-
-newRoleSelect.addEventListener("change", () => {
-  const isVolunteer = newRoleSelect.value === "volunteer";
-  newCollegeWrap.classList.toggle("hidden", isVolunteer);
-  newGamesWrap.classList.toggle("hidden", !isVolunteer);
-});
-
-document.getElementById("create-user-form").addEventListener("submit", async (e) => {
+document.getElementById("cancel-edit-vol-btn").addEventListener("click", () => closeModal("modal-edit-volunteer"));
+document.getElementById("edit-volunteer-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  createUserAlert.classList.add("hidden");
-
-  const role = newRoleSelect.value;
+  const id = document.getElementById("edit-vol-id").value;
+  const newPassword = document.getElementById("edit-vol-password").value;
   const payload = {
-    full_name: document.getElementById("new-name").value.trim(),
-    email: document.getElementById("new-email").value.trim(),
-    password: document.getElementById("new-password").value,
-    role,
+    full_name: document.getElementById("edit-vol-name").value.trim(),
+    email: document.getElementById("edit-vol-email").value.trim(),
+    is_active: document.getElementById("edit-vol-active").value === "true",
+    game_ids: Array.from(document.getElementById("edit-vol-games").selectedOptions).map((o) => Number(o.value)),
   };
-  if (role === "student") {
-    payload.college_id = Number(newCollegeSelect.value);
-  } else {
-    payload.game_ids = Array.from(newGamesSelect.selectedOptions).map((opt) => Number(opt.value));
+  if (newPassword) {
+    payload.password = newPassword;
   }
-
   try {
-    const created = await apiFetch("/api/v1/admin/users", {
-      method: "POST",
+    await apiFetch(`/api/v1/admin/volunteers/${id}`, {
+      method: "PATCH",
       body: JSON.stringify(payload),
     });
-    createUserAlert.className = "alert alert-success";
-    createUserAlert.textContent =
-      created.role === "student"
-        ? `Created student ${created.full_name} (QR: ${created.qr_token})`
-        : `Created volunteer ${created.full_name} (Assigned games: ${created.assigned_game_ids.length})`;
-    createUserAlert.classList.remove("hidden");
-    e.target.reset();
-    newRoleSelect.dispatchEvent(new Event("change"));
-    await loadAdminDashboard();
+    closeModal("modal-edit-volunteer");
+    showStatus("Volunteer account updated.");
+    await refreshAllData(true);
   } catch (err) {
-    createUserAlert.className = "alert alert-error";
-    createUserAlert.textContent = err.message || "Failed to create account";
-    createUserAlert.classList.remove("hidden");
+    showError(err.message || "Failed to update volunteer account");
   }
 });
 
-loadUserCreationOptions();
+// --- Reset Event Data Modal (CONFIRM LEFT, DENY RIGHT) ---
+document.getElementById("open-reset-modal-btn").addEventListener("click", () => {
+  openModal("modal-reset-confirm");
+});
+document.getElementById("reset-deny-btn").addEventListener("click", () => {
+  closeModal("modal-reset-confirm");
+});
+document.getElementById("reset-confirm-btn").addEventListener("click", async () => {
+  const btn = document.getElementById("reset-confirm-btn");
+  btn.disabled = true;
+  btn.textContent = "RESETTING...";
+  try {
+    const res = await apiFetch("/api/v1/admin/reset", { method: "POST" });
+    closeModal("modal-reset-confirm");
+    showStatus(res.message);
+    await refreshAllData(true);
+  } catch (err) {
+    closeModal("modal-reset-confirm");
+    showError(err.message || "Reset failed");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "CONFIRM";
+  }
+});
+
+// --- Initial Load & Live 5-Second Auto-Refresh ---
+showSection(window.location.hash.replace(/^#/, "") || "home", false);
+setInterval(() => {
+  if (document.visibilityState === "visible" && !isAnyModalOpen()) {
+    const activeEl = document.activeElement;
+    const isTyping = activeEl && ["INPUT", "TEXTAREA", "SELECT"].includes(activeEl.tagName);
+    if (!isTyping || activeSection === "home") {
+      refreshAllData(false);
+    }
+  }
+}, 5000);

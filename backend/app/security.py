@@ -63,6 +63,13 @@ def validate_phone(phone: str) -> str:
     return cleaned
 
 
+def invalidate_user_cache(user_id: Optional[int] = None) -> None:
+    if user_id is None:
+        _USER_CACHE.clear()
+    else:
+        _USER_CACHE.pop(user_id, None)
+
+
 def validate_cc_code(cc_code: str) -> str:
     cleaned = cc_code.strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9_\-/]{1,63}", cleaned):
