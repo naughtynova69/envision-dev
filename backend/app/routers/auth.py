@@ -1017,10 +1017,14 @@ def list_colleges(
         if cached_json is not None:
             payload_bytes = cached_json.encode("utf-8")
             etag = _weak_etag(payload_bytes)
+            cache_headers = {
+                "ETag": etag,
+                "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+            }
             if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
-                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
             if request is not None:
-                return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
+                return Response(content=payload_bytes, media_type="application/json", headers=cache_headers)
             return CollegesListResponse.model_validate_json(payload_bytes)
 
     true_lit = _true_literal(db)
@@ -1072,9 +1076,13 @@ def list_colleges(
 
     payload_bytes = payload_json.encode("utf-8")
     etag = _weak_etag(payload_bytes)
+    cache_headers = {
+        "ETag": etag,
+        "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+    }
     if _etag_matches(request.headers.get("if-none-match"), etag):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
-    return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
+    return Response(content=payload_bytes, media_type="application/json", headers=cache_headers)
 
 
 router.include_router(_v2_router)

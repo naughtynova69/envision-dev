@@ -7,6 +7,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, status
@@ -198,6 +199,9 @@ def create_app(
     app.include_router(live.router)
     app.include_router(reset.router)
 
+    health_cache: dict[str, Any] = {"ts": 0.0, "database_active": False, "audit_mode": {"enabled": False, "read_only_freeze": False}}
+    health_cache_ttl_s = 5.0
+
     @app.get("/api/health", tags=["Health"])
     @app.get("/api/v1/health", tags=["Health"])
     def health_check(request: Request) -> dict[str, Any]:
@@ -206,15 +210,39 @@ def create_app(
         database_active = False
         storage = "uninitialized"
         audit_mode = {"enabled": False, "read_only_freeze": False}
+        use_serverless_microcache = is_serverless_runtime(cfg)
 
         if db is not None:
             storage = "postgres" if db.is_postgres else "sqlite-wal"
-            try:
-                database_active = db.ping()
-                if database_active:
-                    audit_mode = get_audit_mode_state(db)
-            except Exception:
-                database_active = False
+            now_mono = time.monotonic()
+            if (
+                use_serverless_microcache
+                and health_cache["database_active"]
+                and (now_mono - health_cache["ts"]) < health_cache_ttl_s
+            ):
+                database_active = True
+                audit_mode = dict(health_cache["audit_mode"])
+            else:
+                try:
+                    # Prefer a single DB round-trip: query audit_mode directly; only ping if cache satisfied it.
+                    if cache is not None and cache.is_redis_active and SESSION_STORE.is_active:
+                        cached_audit = SESSION_STORE.get_audit_mode()
+                        if cached_audit is not None:
+                            database_active = db.ping()
+                            audit_mode = cached_audit
+                        else:
+                            audit_mode = get_audit_mode_state(db)
+                            database_active = True
+                    else:
+                        audit_mode = get_audit_mode_state(db)
+                        database_active = True
+                    if use_serverless_microcache and database_active:
+                        health_cache["ts"] = now_mono
+                        health_cache["database_active"] = True
+                        health_cache["audit_mode"] = dict(audit_mode)
+                except Exception:
+                    database_active = False
+                    health_cache["database_active"] = False
 
         redis_active = bool(cache is not None and cache.is_redis_active)
         return {

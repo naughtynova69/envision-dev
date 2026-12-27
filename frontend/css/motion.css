@@ -58,7 +58,7 @@ html.webgl-fallback-active .webgl-fallback-bg {
 }
 
 /* --------------------------------------------------------------------------
-   2. Subtle Film Grain Overlay
+   2. Subtle Zero-Cost Micro-Grid Texture (replaces heavy SVG feTurbulence)
    -------------------------------------------------------------------------- */
 .fx-noise-overlay {
   position: fixed;
@@ -67,10 +67,9 @@ html.webgl-fallback-active .webgl-fallback-bg {
   height: 100%;
   pointer-events: none;
   z-index: 2;
-  opacity: 0.035;
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
-  background-repeat: repeat;
-  background-size: 180px 180px;
+  opacity: 0.04;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.45) 0.5px, transparent 0.5px);
+  background-size: 16px 16px;
 }
 
 /* --------------------------------------------------------------------------
@@ -87,22 +86,42 @@ footer {
 }
 
 /* --------------------------------------------------------------------------
-   4. Custom Magnetic Cursor & Contextual Pill Morph
-   Uses individual CSS `translate` so JS `style.transform = translate3d(...)`
-   positions coordinates cleanly without clobbering center alignment.
+   4. Native-First Cursor, Crisp Text Selection & Non-Obstructive Accent Ring
+   NEVER hides the OS cursor — native I-beam (`cursor: text`) and arrow/pointer
+   stay 100% visible and responsive so highlighting text is always effortless.
    -------------------------------------------------------------------------- */
+::selection {
+  background: rgba(204, 255, 0, 0.34);
+  color: #ffffff;
+}
+
+::-moz-selection {
+  background: rgba(204, 255, 0, 0.34);
+  color: #ffffff;
+}
+
 body.has-fx-cursor {
-  cursor: none;
+  cursor: auto;
 }
 
-body.has-fx-cursor a,
-body.has-fx-cursor button,
-body.has-fx-cursor [data-cursor],
-body.has-fx-cursor [data-magnetic],
-body.has-fx-cursor summary {
-  cursor: none;
-}
-
+body.has-fx-cursor p,
+body.has-fx-cursor h1,
+body.has-fx-cursor h2,
+body.has-fx-cursor h3,
+body.has-fx-cursor h4,
+body.has-fx-cursor h5,
+body.has-fx-cursor h6,
+body.has-fx-cursor li,
+body.has-fx-cursor td,
+body.has-fx-cursor th,
+body.has-fx-cursor code,
+body.has-fx-cursor pre,
+body.has-fx-cursor label,
+body.has-fx-cursor .detail-value,
+body.has-fx-cursor .qr-token-text,
+body.has-fx-cursor .card-copy,
+body.has-fx-cursor .page-subtitle,
+body.has-fx-cursor .step-desc,
 body.has-fx-cursor input[type="text"],
 body.has-fx-cursor input[type="email"],
 body.has-fx-cursor input[type="password"],
@@ -114,8 +133,14 @@ body.has-fx-cursor input:not([type]),
 body.has-fx-cursor textarea,
 body.has-fx-cursor [contenteditable="true"] {
   cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
+body.has-fx-cursor a,
+body.has-fx-cursor button,
+body.has-fx-cursor summary,
+body.has-fx-cursor [role="tab"],
 body.has-fx-cursor select,
 body.has-fx-cursor input[type="checkbox"],
 body.has-fx-cursor input[type="radio"],
@@ -131,120 +156,95 @@ body.has-fx-cursor input[type="file"] {
   left: 0;
   pointer-events: none;
   z-index: var(--z-cursor);
-  translate: -50% -50%;
   will-change: transform, opacity;
   transform: translate3d(-120px, -120px, 0);
 }
 
+/* Native OS cursor is primary — keep dot hidden so pointer tip is never obscured */
 .fx-cursor {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--accent-lime);
-  box-shadow:
-    0 0 12px rgba(204, 255, 0, 0.72),
-    0 0 2px var(--bg-obsidian);
-  transition:
-    opacity 180ms var(--ease-expo),
-    scale 200ms var(--ease-expo),
-    background-color 200ms var(--ease-expo);
+  display: none;
 }
 
 .fx-cursor-ring {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
+  translate: -50% -50%;
   border-radius: 999px;
-  border: 1px solid rgba(204, 255, 0, 0.62);
-  background: rgba(204, 255, 0, 0.04);
-  box-shadow: inset 0 0 14px rgba(0, 240, 255, 0.08);
+  border: 1px solid rgba(204, 255, 0, 0.34);
+  background: transparent;
   transition:
-    width 260ms var(--ease-expo),
-    height 260ms var(--ease-expo),
-    border-color 240ms var(--ease-expo),
-    background-color 240ms var(--ease-expo),
-    opacity 180ms var(--ease-expo),
-    scale 220ms var(--ease-expo);
+    width 200ms var(--ease-expo),
+    height 200ms var(--ease-expo),
+    border-color 200ms var(--ease-expo),
+    opacity 140ms var(--ease-expo),
+    scale 180ms var(--ease-expo);
 }
 
+/* Offset pill badge cleanly below-right of the native cursor so it never covers targets */
 .fx-cursor-badge {
+  translate: 16px 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.34rem 0.72rem;
+  padding: 0.28rem 0.62rem;
   border-radius: 999px;
   background: var(--accent-lime);
   color: var(--bg-obsidian);
   border: 1px solid rgba(5, 5, 7, 0.3);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: 0.64rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   line-height: 1;
   text-transform: uppercase;
   white-space: nowrap;
   box-shadow:
-    0 8px 28px rgba(5, 5, 7, 0.55),
-    0 0 18px rgba(204, 255, 0, 0.42);
+    0 6px 20px rgba(5, 5, 7, 0.5),
+    0 0 14px rgba(204, 255, 0, 0.35);
   opacity: 0;
-  scale: 0.72;
+  scale: 0.85;
   transition:
-    opacity 200ms var(--ease-expo),
-    scale 240ms var(--ease-expo),
-    background-color 220ms var(--ease-expo),
-    color 220ms var(--ease-expo);
-}
-
-.fx-cursor.is-active {
-  scale: 0.5;
-  background: var(--accent-cyan);
+    opacity 140ms var(--ease-expo),
+    scale 180ms var(--ease-expo),
+    background-color 180ms var(--ease-expo);
 }
 
 .fx-cursor-ring.is-active {
-  width: 52px;
-  height: 52px;
-  border-color: var(--accent-cyan);
-  background: rgba(0, 240, 255, 0.08);
-}
-
-.fx-cursor.is-badge {
-  opacity: 0;
-  scale: 0.3;
+  width: 38px;
+  height: 38px;
+  border-color: rgba(0, 240, 255, 0.55);
 }
 
 .fx-cursor-ring.is-badge {
-  width: 68px;
-  height: 36px;
-  border-radius: 999px;
-  border-color: rgba(204, 255, 0, 0.45);
-  background: rgba(5, 5, 7, 0.24);
   opacity: 0;
 }
 
 .fx-cursor-badge.is-badge,
 .fx-cursor-badge.is-active {
-  opacity: 1;
+  opacity: 0.96;
   scale: 1;
 }
 
-.fx-cursor.is-pressed {
-  scale: 0.65;
-}
-
 .fx-cursor-ring.is-pressed {
-  scale: 0.8;
+  scale: 0.85;
   border-color: var(--accent-violet);
-  background: rgba(124, 58, 237, 0.18);
 }
 
 .fx-cursor-badge.is-pressed {
-  scale: 0.9;
+  scale: 0.92;
   background: var(--accent-cyan);
 }
 
 .fx-cursor.is-hidden,
 .fx-cursor-ring.is-hidden,
-.fx-cursor-badge.is-hidden {
+.fx-cursor-badge.is-hidden,
+body.is-selecting-text .fx-cursor-ring,
+body.is-selecting-text .fx-cursor-badge {
   opacity: 0 !important;
+}
+
+body.is-selecting-text [data-tilt] {
+  transform: none !important;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -410,8 +410,8 @@ body.has-fx-cursor input[type="file"] {
   background: var(--glass-bg);
   border-top: 1px solid var(--glass-border);
   border-bottom: 1px solid var(--glass-border);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 7%, #000 93%, transparent 100%);
   mask-image: linear-gradient(to right, transparent 0%, #000 7%, #000 93%, transparent 100%);
   user-select: none;

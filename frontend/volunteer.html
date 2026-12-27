@@ -4,12 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Envision 2026 — Volunteer Desk Scanner Terminal</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap"
-    rel="stylesheet"
-  />
+  <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
   <link rel="stylesheet" href="/static/css/tokens.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <link rel="stylesheet" href="/static/css/motion.css" />
@@ -712,7 +711,7 @@
           Scan student QR passes, award Winner or Participant marks, and verify recent desk history.
         </p>
       </div>
-      <div class="vol-operator-card" data-tilt data-cursor="VIEW">
+      <div class="vol-operator-card" data-tilt>
         <span class="vol-operator-label">Active Operator</span>
         <span id="volunteer-name" class="status-telemetry">VOLUNTEER</span>
         <span class="vol-operator-meta">DESK TERMINAL // PII RESTRICTED</span>
@@ -807,7 +806,7 @@
           </div>
         </div>
 
-        <aside class="vol-protocol-card" data-tilt data-cursor="VIEW">
+        <aside class="vol-protocol-card" data-tilt>
           <div class="kicker">DESK SECURITY PROTOCOL</div>
           <ul class="vol-protocol-list">
             <li>
@@ -901,17 +900,17 @@
           </div>
 
           <aside class="vol-diag-stack" aria-label="Scanner telemetry specs">
-            <div class="vol-diag-tile vol-diag-tile-lime" data-tilt data-cursor="VIEW">
+            <div class="vol-diag-tile vol-diag-tile-lime" data-tilt>
               <span class="vol-diag-label">Optic Engine</span>
               <span class="vol-diag-value">Dual-Path QR Decoder</span>
               <span class="vol-diag-note">Hardware BarcodeDetector with canvas fallback.</span>
             </div>
-            <div class="vol-diag-tile vol-diag-tile-cyan" data-tilt data-cursor="VIEW">
+            <div class="vol-diag-tile vol-diag-tile-cyan" data-tilt>
               <span class="vol-diag-label">Pass Signature</span>
               <span class="vol-diag-value">env2 // Rotating Token</span>
               <span class="vol-diag-note">Validated live against assigned event roster.</span>
             </div>
-            <div class="vol-diag-tile vol-diag-tile-violet" data-tilt data-cursor="VIEW">
+            <div class="vol-diag-tile vol-diag-tile-violet" data-tilt>
               <span class="vol-diag-label">Replay Guard</span>
               <span class="vol-diag-value tabular-nums">2.8s Cooldown + Key</span>
               <span class="vol-diag-note">Prevents accidental double-scans at peak traffic.</span>

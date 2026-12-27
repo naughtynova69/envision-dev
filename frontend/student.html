@@ -4,12 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Envision 2026 — Student Pass &amp; Participation</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap"
-    rel="stylesheet"
-  />
+  <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
   <link rel="stylesheet" href="/static/css/tokens.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <link rel="stylesheet" href="/static/css/motion.css" />
@@ -346,22 +345,22 @@
     <div id="student-error" class="alert alert-error hidden" role="alert" aria-live="polite"></div>
 
     <section class="stats-grid pass-kpi-grid" aria-label="Student scoring summary" data-stagger-group>
-      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--lime" data-tilt data-cursor="VIEW">
+      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--lime" data-tilt>
         <div class="stat-label">Total Points</div>
         <div class="stat-value tabular-nums" id="kpi-total-points">0</div>
         <div class="pass-kpi-meta">LIVE COLLEGE CONTRIBUTION</div>
       </div>
-      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--cyan" data-tilt data-cursor="VIEW">
+      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--cyan" data-tilt>
         <div class="stat-label">Valid Participations</div>
         <div class="stat-value tabular-nums" id="kpi-valid-count">0</div>
         <div class="pass-kpi-meta">VERIFIED DESK SCANS</div>
       </div>
-      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--violet" data-tilt data-cursor="VIEW">
+      <div class="stat-card bento-card pass-kpi-card pass-kpi-card--violet" data-tilt>
         <div class="stat-label">Wins (+10 pts)</div>
         <div class="stat-value tabular-nums" id="kpi-wins-count">0</div>
         <div class="pass-kpi-meta">FIRST-PLACE VICTORIES</div>
       </div>
-      <div class="stat-card bento-card pass-kpi-card" data-tilt data-cursor="VIEW">
+      <div class="stat-card bento-card pass-kpi-card" data-tilt>
         <div class="stat-label">CC Code</div>
         <div class="stat-value pass-kpi-code mono" id="kpi-cc-code">—</div>
         <div class="pass-kpi-meta">CONTINGENT IDENTIFIER</div>
@@ -429,7 +428,6 @@
         class="bento-span-5 bento-card card pass-identity-card"
         aria-labelledby="profile-heading"
         data-tilt
-        data-cursor="VIEW"
       >
         <div>
           <div class="kicker">02 // IDENTITY DOSSIER</div>

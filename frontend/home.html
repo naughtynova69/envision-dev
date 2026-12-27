@@ -4,9 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Envision 2026 — Live Competition Graph</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
   <link rel="stylesheet" href="/static/css/tokens.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <link rel="stylesheet" href="/static/css/motion.css" />
@@ -37,7 +39,7 @@
         </p>
       </div>
       <div class="topbar-actions">
-        <span id="sse-status-pill" class="pill pill-neutral" role="status" aria-live="polite" data-cursor="VIEW">CONNECTING STREAM</span>
+        <span id="sse-status-pill" class="pill pill-neutral" role="status" aria-live="polite">CONNECTING STREAM</span>
         <span class="status-telemetry tabular-nums">
           UPDATED: <span id="last-updated-text">—</span>
         </span>
@@ -51,7 +53,6 @@
       class="winner-hero-banner bento-card is-empty"
       data-tilt
       data-reveal
-      data-cursor="VIEW"
       aria-label="Winning college status"
       aria-live="polite"
       style="background: linear-gradient(125deg, color-mix(in srgb, var(--accent-lime) 10%, transparent) 0%, var(--glass-bg) 44%, color-mix(in srgb, var(--accent-violet) 18%, transparent) 100%); backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur)); margin-bottom: 1.25rem;"
@@ -68,32 +69,32 @@
     </section>
 
     <section class="stats-grid" data-stagger-group aria-label="Competition KPIs">
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-lime); margin-bottom: 0.25rem;">01 // COLLEGES</div>
         <div class="stat-label">Colleges</div>
         <div class="stat-value tabular-nums" id="kpi-colleges">0</div>
       </article>
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-cyan); margin-bottom: 0.25rem;">02 // ROSTER</div>
         <div class="stat-label">Registered Students</div>
         <div class="stat-value tabular-nums" id="kpi-students">0</div>
       </article>
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-violet); margin-bottom: 0.25rem;">03 // ARENAS</div>
         <div class="stat-label">Active Games</div>
         <div class="stat-value tabular-nums" id="kpi-games">0</div>
       </article>
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-lime); margin-bottom: 0.25rem;">04 // SCANS</div>
         <div class="stat-label">Valid Participations</div>
         <div class="stat-value tabular-nums" id="kpi-participations">0</div>
       </article>
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-cyan); margin-bottom: 0.25rem;">05 // SCORE</div>
         <div class="stat-label">Points Distributed</div>
         <div class="stat-value tabular-nums" id="kpi-points">0</div>
       </article>
-      <article class="stat-card bento-card" data-tilt data-cursor="VIEW">
+      <article class="stat-card bento-card" data-tilt>
         <div class="kicker" style="color: var(--accent-violet); margin-bottom: 0.25rem;">06 // STREAM</div>
         <div class="stat-label">Live Subscribers</div>
         <div class="stat-value tabular-nums" id="kpi-subscribers">0</div>
@@ -123,7 +124,7 @@
           </span>
         </div>
 
-        <div id="leaderboard-chart-container" class="chart-svg-wrap" data-cursor="VIEW">
+        <div id="leaderboard-chart-container" class="chart-svg-wrap">
           <div class="chart-empty">Loading college leaderboard graph...</div>
         </div>
         <div id="leaderboard-readout" class="chart-tooltip-bar" aria-live="polite">
@@ -170,7 +171,7 @@
           </span>
         </div>
 
-        <div id="velocity-chart-container" class="chart-svg-wrap" data-cursor="VIEW">
+        <div id="velocity-chart-container" class="chart-svg-wrap">
           <div class="chart-empty">Loading participation velocity...</div>
         </div>
         <div id="velocity-readout" class="chart-tooltip-bar" aria-live="polite">
@@ -215,7 +216,7 @@
           </span>
         </div>
 
-        <div id="turnout-chart-container" class="chart-svg-wrap" data-cursor="VIEW">
+        <div id="turnout-chart-container" class="chart-svg-wrap">
           <div class="chart-empty">Loading game turnout...</div>
         </div>
         <div id="turnout-readout" class="chart-tooltip-bar" aria-live="polite">

@@ -15,11 +15,11 @@
   --surface-3: #1A1A26;
 
   /* ---- Liquid Glass & Specular Refraction ---- */
-  --glass-bg: rgba(18, 18, 28, 0.58);
-  --glass-bg-strong: rgba(11, 11, 16, 0.78);
-  --glass-bg-subtle: rgba(18, 18, 28, 0.36);
-  --glass-blur: 20px;
-  --glass-blur-heavy: 32px;
+  --glass-bg: rgba(18, 18, 28, 0.72);
+  --glass-bg-strong: rgba(11, 11, 16, 0.86);
+  --glass-bg-subtle: rgba(18, 18, 28, 0.44);
+  --glass-blur: 10px;
+  --glass-blur-heavy: 14px;
   --glass-border: rgba(255, 255, 255, 0.12);
   --glass-specular: rgba(255, 255, 255, 0.24);
   --glass-specular-soft: rgba(255, 255, 255, 0.08);

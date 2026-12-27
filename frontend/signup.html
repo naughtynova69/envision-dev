@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="Register for Envision 2026 to mint your rotating HMAC-SHA256 student QR pass and contribute live points to your college." />
   <title>Envision 2026 — Student Registration</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
+  <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
   <link rel="stylesheet" href="/static/css/tokens.css" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <link rel="stylesheet" href="/static/css/motion.css" />
@@ -466,7 +468,7 @@
       </div>
 
       <div class="holo-pass-wrap">
-        <article class="holo-pass" data-tilt data-cursor="VIEW" aria-label="Interactive sample holographic QR pass preview">
+        <article class="holo-pass" data-tilt aria-label="Interactive sample holographic QR pass preview">
           <div class="holo-pass-top">
             <span class="holo-pass-brand">ENVISION 2026 // SAMPLE PASS</span>
             <span class="pill pill-winner">30S ROTATION</span>

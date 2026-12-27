@@ -5,11 +5,17 @@ from __future__ import annotations
 from collections import OrderedDict
 import json
 import logging
+import os
 import threading
 import time
 from typing import Any, Optional
 
 logger = logging.getLogger("envision.cache")
+
+
+def _is_vercel_runtime() -> bool:
+    raw = os.getenv("VERCEL", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"} or bool(os.getenv("VERCEL_ENV", "").strip())
 
 COMPETITION_CACHE_KEYS = (
     "envision:admin:college_leaderboard",
@@ -126,7 +132,7 @@ class CacheService:
         self._consecutive_failures: int = 0
 
         if self.redis_url:
-            self._try_connect_redis()
+            self._try_connect_redis(ping=not _is_vercel_runtime())
 
     def _trip_circuit(self, operation: str, exc: Exception) -> None:
         with self._lock:
@@ -146,7 +152,7 @@ class CacheService:
             error=str(exc),
         )
 
-    def _try_connect_redis(self) -> Any:
+    def _try_connect_redis(self, *, ping: bool = True) -> Any:
         if not self.redis_url:
             return None
         with self._lock:
@@ -167,7 +173,8 @@ class CacheService:
                 retry_on_timeout=True,
                 health_check_interval=30,
             )
-            client.ping()
+            if ping:
+                client.ping()
         except Exception as exc:
             self._trip_circuit("connect", exc)
             return None

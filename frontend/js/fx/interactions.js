@@ -26,8 +26,25 @@ const MAGNETIC_MOVE_TRANSITION = "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)
 const MAGNETIC_SPRING_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), scale 280ms cubic-bezier(0.22, 1, 0.36, 1)";
 const MAGNETIC_PRESS_SCALE = 0.96;
 
-const INTERACTIVE_SELECTOR = "[data-cursor], a, button, input, select, textarea";
+const ACTION_CURSOR_SELECTOR = "a, button, [data-magnetic], [role='tab'], summary";
+const TEXT_ELEMENT_SELECTOR =
+  "p, h1, h2, h3, h4, h5, h6, li, td, th, code, pre, blockquote, label, input, textarea, [contenteditable='true'], .detail-value, .qr-token-text, .card-copy, .page-subtitle, .step-desc, .alert, .field-hint, .field-error";
 const FOCUS_PAUSE_SELECTOR = "input, select, textarea, iframe";
+
+function hasActiveTextSelection() {
+  try {
+    const sel = window.getSelection?.();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().length > 0);
+  } catch {
+    return false;
+  }
+}
+
+function isOverSelectableText(target) {
+  if (!(target instanceof Element)) return false;
+  if (target.closest(ACTION_CURSOR_SELECTOR)) return false;
+  return Boolean(target.closest(TEXT_ELEMENT_SELECTOR));
+}
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -177,11 +194,26 @@ export function initInteractions() {
   let targetY = 0;
   let hasPosition = false;
   let cursorVisible = false;
+  let pointerDown = false;
+  let overText = false;
   let currentBadgeLabel = "";
   let cursorRafId = 0;
 
   const tiltBindings = new Map();
   const magneticBindings = new Map();
+
+  function syncSelectingState() {
+    const selecting = pointerDown || hasActiveTextSelection();
+    body.classList.toggle("is-selecting-text", selecting);
+    if (selecting || overText) {
+      cursorRing.classList.add("is-hidden");
+      cursorBadge.classList.add("is-hidden");
+    } else if (cursorVisible) {
+      cursorRing.classList.remove("is-hidden");
+      cursorBadge.classList.toggle("is-hidden", !currentBadgeLabel);
+    }
+    return selecting;
+  }
 
   function applyCursorTransform(el, x, y) {
     el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
@@ -245,10 +277,20 @@ export function initInteractions() {
 
   function setCursorTargetFromEvent(eventTarget) {
     if (!(eventTarget instanceof Element)) {
+      overText = false;
       updateCursorContext(null);
+      syncSelectingState();
       return;
     }
-    updateCursorContext(eventTarget.closest(INTERACTIVE_SELECTOR));
+    overText = isOverSelectableText(eventTarget);
+    if (overText || pointerDown || hasActiveTextSelection()) {
+      updateCursorContext(null);
+      syncSelectingState();
+      return;
+    }
+    const actionEl = eventTarget.closest(ACTION_CURSOR_SELECTOR);
+    updateCursorContext(actionEl);
+    syncSelectingState();
   }
 
   function updateCursorContext(interactiveEl) {
@@ -320,12 +362,21 @@ export function initInteractions() {
 
   function handlePointerDown(event) {
     if (destroyed || event.pointerType === "touch") return;
+    pointerDown = true;
     setCursorPressed(true);
+    syncSelectingState();
   }
 
   function handlePointerUp() {
     if (destroyed) return;
+    pointerDown = false;
     setCursorPressed(false);
+    syncSelectingState();
+  }
+
+  function handleSelectionChange() {
+    if (destroyed) return;
+    syncSelectingState();
   }
 
   function handlePointerOut(event) {
@@ -392,7 +443,7 @@ export function initInteractions() {
       rafId = 0;
       if (destroyed) return;
 
-      if (hasFocusedInputInside(card)) {
+      if (hasFocusedInputInside(card) || pointerDown || hasActiveTextSelection()) {
         pauseTilt();
         return;
       }
@@ -415,7 +466,13 @@ export function initInteractions() {
 
     function onPointerMove(event) {
       if (destroyed || event.pointerType === "touch") return;
-      if (hasFocusedInputInside(card)) {
+      if (
+        (event.buttons & 1) !== 0 ||
+        pointerDown ||
+        hasFocusedInputInside(card) ||
+        hasActiveTextSelection() ||
+        isOverSelectableText(event.target)
+      ) {
         pauseTilt();
         return;
       }
@@ -608,6 +665,7 @@ export function initInteractions() {
   document.addEventListener("pointerdown", handlePointerDown, { passive: true });
   document.addEventListener("pointerup", handlePointerUp, { passive: true });
   document.addEventListener("pointercancel", handlePointerUp, { passive: true });
+  document.addEventListener("selectionchange", handleSelectionChange);
   document.addEventListener("pointerout", handlePointerOut, { passive: true });
   document.documentElement.addEventListener("pointerleave", hideCursor, { passive: true });
   document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -628,6 +686,7 @@ export function initInteractions() {
     document.removeEventListener("pointerdown", handlePointerDown);
     document.removeEventListener("pointerup", handlePointerUp);
     document.removeEventListener("pointercancel", handlePointerUp);
+    document.removeEventListener("selectionchange", handleSelectionChange);
     document.removeEventListener("pointerout", handlePointerOut);
     document.documentElement.removeEventListener("pointerleave", hideCursor);
     document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -645,7 +704,7 @@ export function initInteractions() {
     }
     magneticBindings.clear();
 
-    body.classList.remove("has-fx-cursor");
+    body.classList.remove("has-fx-cursor", "is-selecting-text");
     for (const node of injectedCursorNodes) {
       if (node.parentNode) {
         node.parentNode.removeChild(node);

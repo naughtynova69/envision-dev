@@ -611,8 +611,8 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
     return createNoopHandle();
   }
 
-  const initialDpr = Math.min(window.devicePixelRatio || 1, 2);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const initialDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  renderer.setPixelRatio(initialDpr);
   renderer.setClearColor(PALETTE.obsidian, 0);
   if ("outputColorSpace" in renderer && THREE.SRGBColorSpace) {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -663,8 +663,8 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
   if (!isAmbient) {
     const heroGeometry = trackGeometry(
       isMobile
-        ? new THREE.IcosahedronGeometry(1.55, 24)
-        : new THREE.IcosahedronGeometry(1.65, 64)
+        ? new THREE.IcosahedronGeometry(1.55, 16)
+        : new THREE.IcosahedronGeometry(1.65, 28)
     );
     heroMaterial = trackMaterial(
       new THREE.ShaderMaterial({
@@ -702,7 +702,7 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
   rootGroup.add(shardRig.group);
 
   // Reactive GPU Points starfield / telemetry lattice.
-  const particleCount = isAmbient ? (isMobile ? 120 : 260) : isMobile ? 300 : 900;
+  const particleCount = isAmbient ? (isMobile ? 90 : 180) : isMobile ? 180 : 420;
   const particleField = buildParticleField({
     count: particleCount,
     isAmbient,
@@ -893,7 +893,7 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
   function handleResize() {
     if (destroyed || contextLost) return;
     const { width, height } = getViewportSize(canvasEl);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     renderer.setPixelRatio(dpr);
     renderer.setSize(width, height, false);
     camera.aspect = width / height;

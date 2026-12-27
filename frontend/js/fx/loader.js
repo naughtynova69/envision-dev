@@ -1,8 +1,8 @@
 const INTRO_SEEN_KEY = "envision_intro_seen";
-const COUNT_DURATION_MS = 850;
-const EXIT_TRANSITION_MS = 450;
-const EXIT_FALLBACK_PAD_MS = 120;
-const SAFETY_TIMEOUT_MS = 1800;
+const COUNT_DURATION_MS = 260;
+const EXIT_TRANSITION_MS = 220;
+const EXIT_FALLBACK_PAD_MS = 80;
+const SAFETY_TIMEOUT_MS = 700;
 
 function easeOutCubic(t) {
   return 1 - Math.pow(1 - t, 3);
@@ -137,6 +137,7 @@ export function initCinematicLoader() {
   overlay.className = "fx-loader";
   overlay.setAttribute("aria-hidden", "true");
   overlay.setAttribute("role", "presentation");
+  overlay.style.pointerEvents = "none";
   overlay.style.setProperty("--loader-progress", "0");
 
   const curtainTop = document.createElement("div");
