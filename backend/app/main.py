@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .cache import CacheService
@@ -34,6 +34,13 @@ logger = logging.getLogger("envision.app")
 ROOT_DIR = Path(__file__).resolve().parents[2]
 FRONTEND_DIR = ROOT_DIR / "frontend"
 SCHEMA_PATH = ROOT_DIR / "database" / "schema.sql"
+
+_FAVICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<rect width="32" height="32" rx="6" fill="#050507"/>'
+    '<path d="M8 8h16v4H12v3h10v3H12v2h12v4H8z" fill="#CCFF00"/>'
+    "</svg>"
+)
 
 _HTML_PAGE_ROUTES: dict[str, tuple[str, ...]] = {
     "/": ("index.html",),
@@ -225,6 +232,10 @@ def create_app(
                 "metrics": ENGINE_METRICS.snapshot(),
             },
         }
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
     # Serve frontend static assets & HTML routes safely
     if FRONTEND_DIR.exists():
