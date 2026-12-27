@@ -1,0 +1,6 @@
+node_modules/
+.seek/
+.mcp-trash/
+envision.db*
+horse-3d.html
+211a1fd9-*.jpg
