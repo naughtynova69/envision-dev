@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional, Union
 from fastapi import HTTPException, status
 from pydantic import Field
 
-from ..cache import CacheService
+from ..cache import PUBLIC_COLLEGES_CACHE_KEY, CacheService
 from ..config import Settings, get_settings
 from ..db import DBConnection, Database, DuplicateRecordError
 from ..middleware import IdempotencyService
@@ -52,6 +52,11 @@ from ..security import (
 )
 from ..seed import generate_qr_secret, generate_static_qr_code
 from .audit_service import record_audit_event
+
+try:
+    from ..engine.session_store import SESSION_STORE
+except ImportError:
+    SESSION_STORE = None  # type: ignore[assignment]
 
 logger = logging.getLogger("envision.admin")
 
@@ -161,6 +166,15 @@ def _notify_live_graph_safe(
 def _invalidate_caches(cache: Optional[CacheService]) -> None:
     if cache is not None:
         cache.invalidate_competition_caches()
+
+
+def _invalidate_catalog_caches(cache: Optional[CacheService]) -> None:
+    if cache is None:
+        return
+    if hasattr(cache, "invalidate_catalog_caches"):
+        cache.invalidate_catalog_caches()
+    elif hasattr(cache, "delete"):
+        cache.delete(PUBLIC_COLLEGES_CACHE_KEY)
 
 
 def _escape_like(term: str) -> str:
@@ -1032,6 +1046,7 @@ def create_or_update_college(
                 ip_hash=ip_hash,
             )
         _invalidate_caches(cache)
+        _invalidate_catalog_caches(cache)
         return merged
 
     clean_cc = cc_code.strip().upper() if cc_code is not None and cc_code.strip() else None
@@ -1095,6 +1110,7 @@ def create_or_update_college(
             ) from exc
 
         _invalidate_caches(cache)
+        _invalidate_catalog_caches(cache)
         assert row is not None
         return AdminCollegeItem(
             id=int(row["id"]),
@@ -1184,6 +1200,7 @@ def create_or_update_college(
         ) from exc
 
     _invalidate_caches(cache)
+    _invalidate_catalog_caches(cache)
     assert row is not None
     return AdminCollegeItem(
         id=int(row["id"]),
@@ -1227,6 +1244,7 @@ def create_or_toggle_cc_code(
     is_active: Optional[bool] = None,
     request_id: str = "",
     ip_hash: str = "",
+    cache: Optional[CacheService] = None,
 ) -> CCCodeOption:
     """Exclusively create or update/toggle an Admin-controlled CC code."""
     if cc_id is None:
@@ -1269,6 +1287,7 @@ def create_or_toggle_cc_code(
                 detail={"code": "DUPLICATE_CC_CODE", "message": "CC code already exists"},
             ) from exc
 
+        _invalidate_catalog_caches(cache)
         return CCCodeOption(
             id=new_id,
             code=clean_code,
@@ -1316,12 +1335,15 @@ def create_or_toggle_cc_code(
                 "is_active": new_active,
             },
         )
-        return CCCodeOption(
+        result = CCCodeOption(
             id=int(existing["id"]),
             code=str(existing["code"]),
             college_name=new_college,
             is_active=new_active,
         )
+
+    _invalidate_catalog_caches(cache)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1651,6 +1673,8 @@ def create_user(
         )
 
     _invalidate_caches(cache)
+    if payload.role == "student" and payload.college_id is None and payload.custom_college_name:
+        _invalidate_catalog_caches(cache)
     return AdminCreateUserResponse(
         id=user_id,
         email=email,
@@ -2038,6 +2062,7 @@ def import_users_csv(
         )
 
     created_count = 0
+    created_custom_college = False
     with db.transaction() as conn:
         custom_college_cache: dict[str, tuple[int, str]] = {}
         for item in prepared_users:
@@ -2070,6 +2095,7 @@ def import_users_csv(
                                 _bool_param(conn, True),
                             ),
                         )
+                        created_custom_college = True
                     custom_college_cache[norm_key] = (cid, ccode)
 
             static_qr = generate_static_qr_code(ccode)
@@ -2138,6 +2164,8 @@ def import_users_csv(
 
     if created_count > 0:
         _invalidate_caches(cache)
+    if created_custom_college:
+        _invalidate_catalog_caches(cache)
 
     return CSVImportResponse(
         total_rows=len(normalized_rows),
@@ -2266,6 +2294,7 @@ def set_audit_mode(
     read_only_freeze: bool,
     request_id: str = "",
     ip_hash: str = "",
+    cache: Optional[CacheService] = None,
 ) -> AuditModeResponse:
     """Persist `audit_mode` in `system_state` and write `AUDIT_MODE_TOGGLED` audit log."""
     now_iso = _utc_now_iso()
@@ -2313,6 +2342,16 @@ def set_audit_mode(
                 },
             },
         )
+
+    if SESSION_STORE is not None:
+        new_state = {
+            "enabled": bool(enabled),
+            "read_only_freeze": bool(read_only_freeze),
+        }
+        if hasattr(SESSION_STORE, "invalidate_audit_mode"):
+            SESSION_STORE.invalidate_audit_mode(cache)
+        if hasattr(SESSION_STORE, "set_audit_mode"):
+            SESSION_STORE.set_audit_mode(cache, new_state)
 
     return AuditModeResponse(
         enabled=bool(enabled),
