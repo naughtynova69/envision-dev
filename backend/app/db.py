@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import secrets
@@ -35,6 +36,11 @@ logger = logging.getLogger("envision.db")
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", ""})
 _BASELINE_MIGRATION_VERSION = "0001_initial_schema"
 _BASELINE_MIGRATION_NAME = "Initial Brick 1 Envision schema"
+
+
+def _is_vercel_runtime() -> bool:
+    raw = os.getenv("VERCEL", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"} or bool(os.getenv("VERCEL_ENV", "").strip())
 
 
 class DatabaseError(Exception):
@@ -882,14 +888,29 @@ class Database:
                     "autocommit": True,
                     "prepare_threshold": None,
                 }
+                is_vercel = _is_vercel_runtime()
+                default_min = 0 if is_vercel else 1
+                default_max = 2 if is_vercel else 5
+                raw_min = os.getenv("DB_POOL_MIN_SIZE", "").strip()
+                raw_max = os.getenv("DB_POOL_MAX_SIZE", "").strip()
+                try:
+                    min_size = max(0, int(raw_min)) if raw_min else default_min
+                except ValueError:
+                    min_size = default_min
+                try:
+                    max_size = max(1, int(raw_max)) if raw_max else default_max
+                except ValueError:
+                    max_size = default_max
+                if max_size < min_size:
+                    max_size = max(1, min_size)
                 check_fn = getattr(ConnectionPool, "check_connection", None)
                 pool_args: dict[str, Any] = {
                     "conninfo": self._pg_url,
-                    "min_size": 1,
-                    "max_size": 5,
+                    "min_size": min_size,
+                    "max_size": max_size,
                     "timeout": 5.0,
-                    "max_idle": 90,
-                    "max_lifetime": 240,
+                    "max_idle": 30 if is_vercel else 90,
+                    "max_lifetime": 180 if is_vercel else 240,
                     "kwargs": pool_kwargs,
                     "open": True,
                 }

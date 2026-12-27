@@ -385,9 +385,17 @@ class BoundedTokenBucketShield:
             cfg_win = int(getattr(settings, "rate_limit_window_seconds", 60))
             general_win = str(10 if (cfg_req == 120 and cfg_win == 60) else cfg_win)
 
+        is_vercel = _is_vercel_runtime()
+        auth_requests = _env_int("SHIELD_AUTH_REQUESTS", 60 if is_vercel else 5, minimum=1)
+        ban_strike_threshold = _env_int(
+            "SHIELD_BAN_STRIKE_THRESHOLD", 25 if is_vercel else 5, minimum=1
+        )
+
         return cls(
             general_requests=max(1, int(general_req)) if general_req else 120,
             general_window_seconds=max(1.0, float(general_win)) if general_win else 10.0,
+            auth_requests=auth_requests,
+            ban_strike_threshold=ban_strike_threshold,
             enabled=enabled,
         )
 

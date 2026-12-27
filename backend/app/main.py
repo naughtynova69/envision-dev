@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -65,23 +66,39 @@ def create_app(
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
         db = Database(cfg.database_url)
-        schema_path = SCHEMA_PATH
-        if not schema_path.exists():
-            cwd_schema = Path.cwd() / "database" / "schema.sql"
-            if cwd_schema.exists():
-                schema_path = cwd_schema
-        if db.is_postgres and not schema_path.exists():
-            logger.warning(
+        run_migrations_env = os.getenv("RUN_MIGRATIONS_ON_STARTUP", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        if db.is_postgres and is_serverless_runtime(cfg) and not run_migrations_env:
+            logger.info(
                 json.dumps(
                     {
-                        "event": "schema_sql_missing",
-                        "expected_path": str(SCHEMA_PATH),
+                        "event": "schema_init_skipped_serverless",
+                        "storage": "postgres",
                     }
                 )
             )
-        pg_schema = schema_path.read_text(encoding="utf-8") if schema_path.exists() else None
-        if not db.is_postgres or pg_schema is not None:
-            db.init_schema(postgres_schema_sql=pg_schema)
+        else:
+            schema_path = SCHEMA_PATH
+            if not schema_path.exists():
+                cwd_schema = Path.cwd() / "database" / "schema.sql"
+                if cwd_schema.exists():
+                    schema_path = cwd_schema
+            if db.is_postgres and not schema_path.exists():
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "schema_sql_missing",
+                            "expected_path": str(SCHEMA_PATH),
+                        }
+                    )
+                )
+            pg_schema = schema_path.read_text(encoding="utf-8") if schema_path.exists() else None
+            if not db.is_postgres or pg_schema is not None:
+                db.init_schema(postgres_schema_sql=pg_schema)
 
         if should_seed:
             if cfg.is_prod:

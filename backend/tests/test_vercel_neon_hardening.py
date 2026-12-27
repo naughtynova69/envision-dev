@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
+import tempfile
 from types import SimpleNamespace
+from typing import Any
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -14,13 +19,20 @@ from backend.app.config import Settings, is_serverless_runtime
 from backend.app.db import Database, _normalize_postgres_url
 from backend.app.main import create_app
 from backend.app.middleware import ChallengeService
+from backend.app.rate_limit import BoundedTokenBucketShield
 from backend.app.routers.auth import _is_https_request
 from backend.app.schemas import AuditLogItem
 from backend.app.security import (
+    authenticate_bearer_token,
     clear_session_caches,
+    create_access_token,
     create_session,
     hash_password,
     rotate_refresh_session,
+)
+from backend.app.services.reset_service import (
+    ROOT_DIR as RESET_ROOT_DIR,
+    _resolve_backup_dir,
 )
 
 
@@ -244,3 +256,215 @@ def test_serverless_health_and_audit_log_entity_id_and_vercel_json(
     assert isinstance(fn["includeFiles"], str)
     assert "database/schema.sql" in fn["includeFiles"]
     assert "frontend/**" in fn["includeFiles"]
+
+
+def test_reset_backup_dir_uses_tempdir_on_vercel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Vercel, reset backups must resolve under tempdir rather than read-only ROOT_DIR/backups."""
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("ENVISION_BACKUP_DIR", raising=False)
+    cfg = Settings(environment="test", jwt_secret="j" * 48, qr_hmac_secret="q" * 48)
+    fake_db = SimpleNamespace(is_postgres=True)
+
+    backup_dir = _resolve_backup_dir(fake_db, cfg)  # type: ignore[arg-type]
+    tmp_root = Path(tempfile.gettempdir()).resolve()
+    resolved = backup_dir.resolve()
+    assert resolved != (RESET_ROOT_DIR / "backups").resolve()
+    assert tmp_root in resolved.parents or resolved == tmp_root
+
+
+def test_cold_start_skips_postgres_init_schema_on_vercel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lifespan skips Postgres init_schema on Vercel unless RUN_MIGRATIONS_ON_STARTUP=true."""
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("RUN_MIGRATIONS_ON_STARTUP", raising=False)
+
+    instances: list[Any] = []
+
+    class _FakePostgresDB:
+        is_postgres = True
+        backend = "postgres"
+
+        def __init__(self, database_url: str) -> None:
+            self.database_url = database_url
+            self.init_calls: list[Any] = []
+            self.closed = False
+
+        def init_schema(self, postgres_schema_sql: str | None = None) -> None:
+            self.init_calls.append(postgres_schema_sql)
+
+        def ping(self) -> bool:
+            return True
+
+        @contextmanager
+        def connection(self):
+            yield SimpleNamespace(fetchone=lambda *args, **kwargs: None)
+
+        def close(self) -> None:
+            self.closed = True
+
+    def _make_fake_db(database_url: str) -> _FakePostgresDB:
+        inst = _FakePostgresDB(database_url)
+        instances.append(inst)
+        return inst
+
+    monkeypatch.setattr("backend.app.main.Database", _make_fake_db)
+
+    cfg = Settings(
+        environment="test",
+        database_url="postgresql://testuser@ep-x-pooler.us-east-1.aws.neon.tech/neondb",
+        jwt_secret="j" * 48,
+        qr_hmac_secret="q" * 48,
+        disable_challenge_for_tests=True,
+    )
+
+    app_default = create_app(settings=cfg, seed_on_startup=False, enable_rate_limit=False)
+    with TestClient(app_default):
+        pass
+    assert len(instances) == 1
+    assert instances[0].init_calls == []
+    assert instances[0].closed is True
+
+    monkeypatch.setenv("RUN_MIGRATIONS_ON_STARTUP", "true")
+    app_migrate = create_app(settings=cfg, seed_on_startup=False, enable_rate_limit=False)
+    with TestClient(app_migrate):
+        pass
+    assert len(instances) == 2
+    assert len(instances[1].init_calls) == 1
+    assert instances[1].closed is True
+
+
+def test_db_pool_serverless_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Vercel, Database configures a small, fast-recycling ConnectionPool for Neon -pooler."""
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DB_POOL_MIN_SIZE", raising=False)
+    monkeypatch.delenv("DB_POOL_MAX_SIZE", raising=False)
+
+    captured_pool_args: dict[str, Any] = {}
+
+    class _FakeConnectionPool:
+        @staticmethod
+        def check_connection(conn: Any) -> None:
+            return None
+
+        def __init__(self, **kwargs: Any) -> None:
+            captured_pool_args.update(kwargs)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("backend.app.db.psycopg", SimpleNamespace())
+    monkeypatch.setattr("backend.app.db.ConnectionPool", _FakeConnectionPool)
+
+    db = Database("postgresql://testuser@ep-x-pooler.us-east-1.aws.neon.tech/neondb")
+    try:
+        assert captured_pool_args["min_size"] == 0
+        assert captured_pool_args["max_size"] == 2
+        assert captured_pool_args["max_idle"] == 30
+        assert captured_pool_args["max_lifetime"] == 180
+        assert captured_pool_args["kwargs"]["prepare_threshold"] is None
+    finally:
+        db.close()
+
+
+def test_serverless_rate_limit_nat_friendly_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rate limit shield widens auth and strike defaults on Vercel to avoid campus-NAT lockouts."""
+    monkeypatch.delenv("SHIELD_AUTH_REQUESTS", raising=False)
+    monkeypatch.delenv("SHIELD_BAN_STRIKE_THRESHOLD", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+
+    local_cfg = Settings(environment="test", jwt_secret="j" * 48, qr_hmac_secret="q" * 48)
+    local_shield = BoundedTokenBucketShield.from_settings(local_cfg)
+    assert local_shield.auth_rule.max_requests == 5
+    assert local_shield.ban_strike_threshold == 5
+
+    monkeypatch.setenv("VERCEL", "1")
+    vercel_cfg = Settings(environment="test", jwt_secret="j" * 48, qr_hmac_secret="q" * 48)
+    vercel_shield = BoundedTokenBucketShield.from_settings(vercel_cfg)
+    assert vercel_shield.auth_rule.max_requests == 60
+    assert vercel_shield.ban_strike_threshold == 25
+
+
+def test_serverless_bypasses_active_session_ram_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Vercel, authenticate_bearer_token must bypass RAM cache so cross-lambda revocations apply."""
+    clear_session_caches()
+    monkeypatch.setenv("VERCEL", "1")
+    db_path = tmp_path / "serverless_auth.db"
+    db = Database(f"sqlite:///{db_path.as_posix()}")
+    db.init_schema()
+    cfg = Settings(
+        environment="test",
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        jwt_secret="j" * 48,
+        qr_hmac_secret="q" * 48,
+    )
+    try:
+        with db.transaction() as conn:
+            col_id = conn.insert_and_get_id(
+                "INSERT INTO colleges (name, code, cc_code) VALUES (?, ?, ?)",
+                ("Cache College", "CCH", "CCH-01"),
+            )
+            uid = conn.insert_and_get_id(
+                """
+                INSERT INTO users (email, password_hash, full_name, role, college_id, is_active)
+                VALUES (?, ?, ?, 'student', ?, 1)
+                """,
+                ("serverless@cache.edu", hash_password("StrongPass123!"), "Serverless User", col_id),
+            )
+            sess = create_session(conn, uid, cfg)
+
+        token = create_access_token(
+            user_id=uid,
+            role="student",
+            email="serverless@cache.edu",
+            settings=cfg,
+            sid=sess.session_id,
+        )
+
+        # First call succeeds (would populate active session RAM cache outside serverless)
+        authed = authenticate_bearer_token(token, db, cfg)
+        assert authed.id == uid
+        assert authed.session_id == sess.session_id
+
+        # Simulate revocation on another Vercel lambda without calling invalidate_session_cache()
+        with db.transaction() as conn:
+            conn.execute(
+                "UPDATE sessions SET revoked_at = ? WHERE id = ?",
+                (datetime.now(timezone.utc).isoformat(), sess.session_id),
+            )
+
+        with pytest.raises(HTTPException) as exc:
+            authenticate_bearer_token(token, db, cfg)
+        assert exc.value.status_code == 401
+        assert exc.value.detail["code"] == "SESSION_REVOKED"
+    finally:
+        clear_session_caches()
+        db.close()
+
+
+def test_admin_js_serverless_polling_guards_present() -> None:
+    """admin.js must handle serverless_polling from /api/health and SSE, and avoid refresh in es.onerror."""
+    admin_js_path = Path(__file__).resolve().parents[2] / "frontend" / "js" / "admin.js"
+    content = admin_js_path.read_text(encoding="utf-8")
+
+    # Expect handling for both /api/health field and SSE event name
+    assert content.count("serverless_polling") >= 2
+
+    match = re.search(r"es\.onerror\s*=[^{]*\{", content)
+    assert match is not None, "Expected es.onerror handler in frontend/js/admin.js"
+    start = match.end() - 1
+    depth = 0
+    end = start
+    for idx in range(start, len(content)):
+        ch = content[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = idx + 1
+                break
+    assert depth == 0 and end > start, "Unbalanced braces in es.onerror block"
+    onerror_block = content[start:end]
+    assert "tryRefreshSession(" not in onerror_block

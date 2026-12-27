@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional
 from fastapi import HTTPException, status
 
 from ..cache import CacheService
-from ..config import Settings, get_settings
+from ..config import Settings, get_settings, is_serverless_runtime
 from ..db import DBConnection, Database
 from ..middleware import IdempotencyService
 from ..schemas import (
@@ -96,6 +96,8 @@ def _resolve_backup_dir(
     env_dir = os.getenv("ENVISION_BACKUP_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
+    if is_serverless_runtime(settings):
+        return Path(tempfile.gettempdir()) / "envision_backups"
     if not db.is_postgres:
         sqlite_path = getattr(db, "_sqlite_path", "")
         if sqlite_path and sqlite_path != ":memory:":

@@ -25,7 +25,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .cache import BoundedTTLCache
-from .config import Settings, get_settings
+from .config import Settings, get_settings, is_serverless_runtime
 from .db import DBConnection, Database
 
 logger = logging.getLogger("envision.security")
@@ -836,17 +836,19 @@ def authenticate_bearer_token(
             detail={"code": "SESSION_REVOKED", "message": "Session has been revoked"},
         )
 
+    use_active_cache = not is_serverless_runtime(settings)
     lookup_gen = _next_cache_gen()
     now_epoch = time.time()
-    cached: Optional[_CachedSessionEntry] = _ACTIVE_SESSION_CACHE.get(sid)
-    invalidated_gen = _USER_INVALIDATED_AT_CACHE.get(str(user_id))
-    if cached is not None:
-        is_user_stale = invalidated_gen is not None and cached.cached_gen <= int(invalidated_gen)
-        if not is_user_stale and cached.session_expires_epoch > now_epoch and cached.user.id == user_id and cached.user.role == role:
-            if request is not None:
-                request.state.current_user = cached.user
-            return cached.user
-        _ACTIVE_SESSION_CACHE.delete(sid)
+    if use_active_cache:
+        cached: Optional[_CachedSessionEntry] = _ACTIVE_SESSION_CACHE.get(sid)
+        invalidated_gen = _USER_INVALIDATED_AT_CACHE.get(str(user_id))
+        if cached is not None:
+            is_user_stale = invalidated_gen is not None and cached.cached_gen <= int(invalidated_gen)
+            if not is_user_stale and cached.session_expires_epoch > now_epoch and cached.user.id == user_id and cached.user.role == role:
+                if request is not None:
+                    request.state.current_user = cached.user
+                return cached.user
+            _ACTIVE_SESSION_CACHE.delete(sid)
 
     with db.connection() as conn:
         row = conn.fetchone(
@@ -906,18 +908,19 @@ def authenticate_bearer_token(
         )
 
     auth_user = _build_authenticated_user(row, sid)
-    remaining_s = max(0.0, expires_dt.timestamp() - now_epoch)
-    ttl_s = min(_SESSION_CACHE_TTL_SECONDS, remaining_s)
-    if ttl_s > 0:
-        _ACTIVE_SESSION_CACHE.set(
-            sid,
-            _CachedSessionEntry(
-                user=auth_user,
-                cached_gen=lookup_gen,
-                session_expires_epoch=expires_dt.timestamp(),
-            ),
-            ttl_seconds=ttl_s,
-        )
+    if use_active_cache:
+        remaining_s = max(0.0, expires_dt.timestamp() - now_epoch)
+        ttl_s = min(_SESSION_CACHE_TTL_SECONDS, remaining_s)
+        if ttl_s > 0:
+            _ACTIVE_SESSION_CACHE.set(
+                sid,
+                _CachedSessionEntry(
+                    user=auth_user,
+                    cached_gen=lookup_gen,
+                    session_expires_epoch=expires_dt.timestamp(),
+                ),
+                ttl_seconds=ttl_s,
+            )
 
     if request is not None:
         request.state.current_user = auth_user

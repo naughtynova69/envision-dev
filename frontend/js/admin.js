@@ -4,7 +4,6 @@ import {
   formatTimestamp,
   getToken,
   requireAuthPage,
-  tryRefreshSession,
 } from "./api.js";
 import { initAppShell, showToast } from "./nav.js";
 
@@ -40,6 +39,9 @@ const state = {
   eventSource: null,
   sseReconnectTimer: null,
   sseRetryAttempt: 0,
+  fallbackPollTimer: null,
+  isServerlessPolling: false,
+  pollIntervalMs: 10000,
   isUnloading: false,
   lastCreatedSummaryText: "",
   lastFocusedElement: null,
@@ -412,7 +414,25 @@ async function loadLiveGraphSnapshot() {
   applyLiveGraphSnapshot(snapshot, { fromStream: false });
 }
 
+function stopSnapshotPolling() {
+  if (state.fallbackPollTimer) {
+    clearInterval(state.fallbackPollTimer);
+    state.fallbackPollTimer = null;
+  }
+}
+
+function startSnapshotPolling(intervalMs = state.pollIntervalMs || 10000) {
+  if (state.isUnloading || state.fallbackPollTimer) return;
+  const cadence = Math.max(5000, Number(intervalMs) || 10000);
+  state.fallbackPollTimer = setInterval(() => {
+    if (!state.isUnloading) {
+      loadLiveGraphSnapshot().catch(() => {});
+    }
+  }, cadence);
+}
+
 function closeLiveStream() {
+  stopSnapshotPolling();
   if (state.sseReconnectTimer) {
     clearTimeout(state.sseReconnectTimer);
     state.sseReconnectTimer = null;
@@ -426,9 +446,15 @@ function closeLiveStream() {
 function connectLiveStream() {
   closeLiveStream();
   if (state.isUnloading) return;
+  if (state.isServerlessPolling) {
+    setStreamStatus("STREAM: POLLING", "winner");
+    startSnapshotPolling();
+    return;
+  }
   const token = getToken();
   if (!token || typeof EventSource === "undefined") {
     setStreamStatus("STREAM: POLLING", "neutral");
+    startSnapshotPolling();
     return;
   }
 
@@ -438,12 +464,12 @@ function connectLiveStream() {
   state.eventSource = es;
 
   es.onopen = () => {
-    state.sseRetryAttempt = 0;
+    if (state.isServerlessPolling) return;
     setStreamStatus("STREAM: LIVE", "winner");
   };
 
   es.addEventListener("graph_update", (ev) => {
-    state.sseRetryAttempt = 0;
+    if (state.isServerlessPolling) return;
     setStreamStatus("STREAM: LIVE", "winner");
     try {
       const payload = JSON.parse(ev.data);
@@ -454,7 +480,24 @@ function connectLiveStream() {
   });
 
   es.addEventListener("heartbeat", () => {
+    if (state.isServerlessPolling) return;
+    state.sseRetryAttempt = 0;
     setStreamStatus("STREAM: LIVE", "winner");
+  });
+
+  es.addEventListener("serverless_polling", (ev) => {
+    state.isServerlessPolling = true;
+    let pollMs = state.pollIntervalMs || 10000;
+    try {
+      const data = JSON.parse(ev.data);
+      if (data && Number(data.poll_interval_ms) >= 5000) {
+        pollMs = Number(data.poll_interval_ms);
+      }
+    } catch (_) {}
+    state.pollIntervalMs = pollMs;
+    closeLiveStream();
+    setStreamStatus("STREAM: POLLING", "winner");
+    startSnapshotPolling(pollMs);
   });
 
   es.onerror = () => {
@@ -462,13 +505,12 @@ function connectLiveStream() {
     if (state.eventSource === es) {
       state.eventSource = null;
     }
-    if (state.isUnloading) return;
+    if (state.isUnloading || state.isServerlessPolling) return;
     setStreamStatus("STREAM: RECONNECTING", "warning");
     state.sseRetryAttempt += 1;
     const delayMs = Math.min(30000, 1500 * Math.pow(2, Math.min(4, state.sseRetryAttempt - 1)));
-    state.sseReconnectTimer = setTimeout(async () => {
-      if (state.isUnloading) return;
-      await tryRefreshSession();
+    state.sseReconnectTimer = setTimeout(() => {
+      if (state.isUnloading || state.isServerlessPolling) return;
       loadLiveGraphSnapshot().catch(() => {});
       connectLiveStream();
     }, delayMs);
@@ -1780,7 +1822,16 @@ async function init() {
 
   bindEventsOnce();
   syncCreateUserRoleUI();
-  await refreshAllDashboardData();
+  const [health] = await Promise.all([
+    apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null),
+    refreshAllDashboardData(),
+  ]);
+  if (health?.serverless_polling === true) {
+    state.isServerlessPolling = true;
+    setStreamStatus("STREAM: POLLING", "winner");
+    startSnapshotPolling();
+    return;
+  }
   connectLiveStream();
 }
 
