@@ -19,6 +19,34 @@ router = APIRouter(tags=["Students"])
 _v2_router = APIRouter(prefix="/api/students", tags=["Students"])
 _v1_router = APIRouter(prefix="/api/v1/students", tags=["Students"])
 
+_PROFILE_POINTS_SQL = {
+    True: (
+        "SELECT COALESCE(SUM(points), 0) AS total_points "
+        "FROM participations WHERE student_id = ? AND is_valid = TRUE"
+    ),
+    False: (
+        "SELECT COALESCE(SUM(points), 0) AS total_points "
+        "FROM participations WHERE student_id = ? AND is_valid = 1"
+    ),
+}
+
+_PARTICIPATIONS_SQL = {
+    True: (
+        "SELECT p.id AS participation_id, p.game_id, g.name AS game_name, "
+        "p.result, p.points, p.is_valid, p.created_at "
+        "FROM participations p JOIN games g ON g.id = p.game_id "
+        "WHERE p.student_id = ? AND p.is_valid = TRUE "
+        "ORDER BY p.created_at DESC, p.id DESC"
+    ),
+    False: (
+        "SELECT p.id AS participation_id, p.game_id, g.name AS game_name, "
+        "p.result, p.points, p.is_valid, p.created_at "
+        "FROM participations p JOIN games g ON g.id = p.game_id "
+        "WHERE p.student_id = ? AND p.is_valid = 1 "
+        "ORDER BY p.created_at DESC, p.id DESC"
+    ),
+}
+
 
 def _student_college_name(user: AuthenticatedUser) -> str:
     college_name = (user.college_name or user.custom_college_name or "").strip()
@@ -37,17 +65,8 @@ def get_my_profile(
     db: Database = Depends(get_db),
 ) -> StudentProfileResponse:
     college_name = _student_college_name(user)
-    valid_literal = "TRUE" if db.is_postgres else "1"
     with db.connection() as conn:
-        row = conn.fetchone(
-            f"""
-            SELECT COALESCE(SUM(points), 0) AS total_points
-            FROM participations
-            WHERE student_id = ? AND is_valid = {valid_literal}
-            """,
-            (user.id,),
-        )
-    total_points = int(row["total_points"]) if row is not None else 0
+        row = conn.fetchone(_PROFILE_POINTS_SQL[db.is_postgres], (user.id,))
     return StudentProfileResponse(
         id=user.id,
         student_name=user.full_name,
@@ -55,7 +74,7 @@ def get_my_profile(
         college_id=user.college_id,
         college_name=college_name,
         cc_code=user.cc_code,
-        total_points=total_points,
+        total_points=int(row["total_points"]) if row is not None else 0,
     )
 
 
@@ -75,39 +94,26 @@ def get_my_participation(
     user: AuthenticatedUser = Depends(require_student),
     db: Database = Depends(get_db),
 ) -> StudentParticipationListResponse:
-    valid_literal = "TRUE" if db.is_postgres else "1"
     with db.connection() as conn:
-        rows = conn.fetchall(
-            f"""
-            SELECT
-                p.id AS participation_id,
-                p.game_id,
-                g.name AS game_name,
-                p.result,
-                p.points,
-                p.is_valid,
-                p.created_at
-            FROM participations p
-            JOIN games g ON g.id = p.game_id
-            WHERE p.student_id = ? AND p.is_valid = {valid_literal}
-            ORDER BY p.created_at DESC, p.id DESC
-            """,
-            (user.id,),
-        )
+        rows = conn.fetchall(_PARTICIPATIONS_SQL[db.is_postgres], (user.id,))
 
-    items = [
-        StudentParticipationItem(
-            participation_id=int(row["participation_id"]),
-            game_id=int(row["game_id"]),
-            game_name=str(row["game_name"]),
-            result=str(row["result"]),  # type: ignore[arg-type]
-            points_earned=int(row["points"]),
-            is_valid=bool(row["is_valid"]),
-            created_at=str(row["created_at"]),
+    items: list[StudentParticipationItem] = []
+    append_item = items.append
+    total_points = 0
+    for row in rows:
+        points = int(row["points"])
+        total_points += points
+        append_item(
+            StudentParticipationItem(
+                participation_id=int(row["participation_id"]),
+                game_id=int(row["game_id"]),
+                game_name=str(row["game_name"]),
+                result=str(row["result"]),  # type: ignore[arg-type]
+                points_earned=points,
+                is_valid=bool(row["is_valid"]),
+                created_at=str(row["created_at"]),
+            )
         )
-        for row in rows
-    ]
-    total_points = sum(item.points_earned for item in items)
     return StudentParticipationListResponse(
         student_name=user.full_name,
         college_name=user.college_name or user.custom_college_name or "",

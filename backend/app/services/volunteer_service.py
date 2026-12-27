@@ -200,11 +200,21 @@ def verify_volunteer_game_assignment(
     """Verify game exists, is active, and is assigned to `volunteer_id`."""
     game = conn.fetchone(
         """
-        SELECT id, name, category, description, winner_points, participant_points, is_active
-        FROM games
-        WHERE id = ?
+        SELECT
+            g.id,
+            g.name,
+            g.category,
+            g.description,
+            g.winner_points,
+            g.participant_points,
+            g.is_active,
+            vga.volunteer_id AS assigned_volunteer_id
+        FROM games g
+        LEFT JOIN volunteer_game_assignments vga
+            ON vga.game_id = g.id AND vga.volunteer_id = ?
+        WHERE g.id = ?
         """,
-        (int(game_id),),
+        (int(volunteer_id), int(game_id)),
     )
     if game is None:
         raise HTTPException(
@@ -216,16 +226,7 @@ def verify_volunteer_game_assignment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"code": "GAME_INACTIVE", "message": "Game is not active"},
         )
-
-    assignment = conn.fetchone(
-        """
-        SELECT volunteer_id, game_id
-        FROM volunteer_game_assignments
-        WHERE volunteer_id = ? AND game_id = ?
-        """,
-        (int(volunteer_id), int(game_id)),
-    )
-    if assignment is None:
+    if game.pop("assigned_volunteer_id", None) is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": "UNASSIGNED_GAME", "message": "Volunteer is not assigned to this game"},
