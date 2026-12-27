@@ -1,4 +1,11 @@
-import { apiFetch, escapeHtml, formatTimestamp, requireAuthPage } from "./api.js";
+import {
+  apiFetch,
+  escapeHtml,
+  formatTimestamp,
+  readSwrCache,
+  requireAuthPage,
+  writeSwrCache,
+} from "./api.js";
 import { initShell, showToast } from "./nav.js";
 import { renderQRPassSVG } from "./qr.js";
 
@@ -158,6 +165,7 @@ async function loadStudentDashboard(notifyOnDone = false) {
 
     renderQrPass(qrData);
     renderHistory(meData, historyData);
+    writeSwrCache("envision_swr_student_dash", { meData, historyData });
     if (notifyOnDone) {
       showToast("Student pass & points synced.", "success");
     }
@@ -250,6 +258,11 @@ async function bootstrap() {
     activePath: "/student",
     onRefresh: () => loadStudentDashboard(true),
   });
+
+  const cachedDash = readSwrCache("envision_swr_student_dash", 60_000);
+  if (cachedDash && cachedDash.meData && cachedDash.historyData) {
+    renderHistory(cachedDash.meData, cachedDash.historyData);
+  }
 
   await loadStudentDashboard(false);
   startCountdownLoop();

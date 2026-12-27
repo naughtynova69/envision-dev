@@ -1,6 +1,8 @@
-import { cpSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { transform } from "esbuild";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND = path.join(ROOT, "frontend");
@@ -17,7 +19,7 @@ const HTML_PAGES = [
   "reset.html",
 ];
 
-const STATIC_DIRS = ["css", "js", "vendor"];
+const CSS_BUNDLE_ORDER = ["tokens.css", "styles.css", "motion.css"];
 
 const FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
@@ -25,21 +27,100 @@ const FAVICON_SVG =
   '<path d="M8 8h16v4H12v3h10v3H12v2h12v4H8z" fill="#CCFF00"/>' +
   "</svg>";
 
-if (existsSync(PUBLIC)) {
-  rmSync(PUBLIC, { recursive: true, force: true });
-}
-mkdirSync(PUBLIC_STATIC, { recursive: true });
-
-for (const page of HTML_PAGES) {
-  cpSync(path.join(FRONTEND, page), path.join(PUBLIC, page));
-}
-
-for (const dir of STATIC_DIRS) {
-  const src = path.join(FRONTEND, dir);
-  if (existsSync(src)) {
-    cpSync(src, path.join(PUBLIC_STATIC, dir), { recursive: true });
+function walkFiles(dir) {
+  const results = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFiles(full));
+    } else if (entry.isFile()) {
+      results.push(full);
+    }
   }
+  return results.sort();
 }
 
-writeFileSync(path.join(PUBLIC, "favicon.ico"), FAVICON_SVG, "utf8");
-console.log(`Synced ${HTML_PAGES.length} HTML pages, ${STATIC_DIRS.join("/")} -> public/static/, and public/favicon.ico`);
+async function build() {
+  if (existsSync(PUBLIC)) {
+    rmSync(PUBLIC, { recursive: true, force: true });
+  }
+  mkdirSync(path.join(PUBLIC_STATIC, "css"), { recursive: true });
+  mkdirSync(path.join(PUBLIC_STATIC, "js"), { recursive: true });
+  mkdirSync(path.join(PUBLIC_STATIC, "vendor"), { recursive: true });
+
+  // 1. Copy HTML pages + favicon
+  for (const page of HTML_PAGES) {
+    cpSync(path.join(FRONTEND, page), path.join(PUBLIC, page));
+  }
+  writeFileSync(path.join(PUBLIC, "favicon.ico"), FAVICON_SVG, "utf8");
+
+  // 2. Build single combined & minified CSS bundle -> both frontend/css/app.min.css and public/static/css/app.min.css
+  const combinedCss = CSS_BUNDLE_ORDER.map((name) =>
+    readFileSync(path.join(FRONTEND, "css", name), "utf8")
+  ).join("\n");
+  const minBundle = await transform(combinedCss, { loader: "css", minify: true });
+  writeFileSync(path.join(FRONTEND, "css", "app.min.css"), minBundle.code, "utf8");
+  writeFileSync(path.join(PUBLIC_STATIC, "css", "app.min.css"), minBundle.code, "utf8");
+
+  // Also emit minified individual CSS files in public/ for direct compatibility
+  for (const name of CSS_BUNDLE_ORDER) {
+    const raw = readFileSync(path.join(FRONTEND, "css", name), "utf8");
+    const min = await transform(raw, { loader: "css", minify: true });
+    writeFileSync(path.join(PUBLIC_STATIC, "css", name), min.code, "utf8");
+  }
+
+  // 3. Minify every JS module under frontend/js/** into public/static/js/** (preserving ESM structure)
+  const jsFiles = walkFiles(path.join(FRONTEND, "js")).filter((f) => f.endsWith(".js"));
+  let rawJsBytes = 0;
+  let minJsBytes = 0;
+  for (const srcFile of jsFiles) {
+    const rel = path.relative(path.join(FRONTEND, "js"), srcFile);
+    const outFile = path.join(PUBLIC_STATIC, "js", rel);
+    mkdirSync(path.dirname(outFile), { recursive: true });
+    const raw = readFileSync(srcFile, "utf8");
+    rawJsBytes += Buffer.byteLength(raw, "utf8");
+    const min = await transform(raw, {
+      loader: "js",
+      minify: true,
+      format: "esm",
+      target: "es2020",
+    });
+    minJsBytes += Buffer.byteLength(min.code, "utf8");
+    writeFileSync(outFile, min.code, "utf8");
+  }
+
+  // 4. Copy vendor ESM bundles verbatim (already minified)
+  cpSync(path.join(FRONTEND, "vendor"), path.join(PUBLIC_STATIC, "vendor"), { recursive: true });
+
+  // 5. Hash emitted public/ CSS + JS + HTML for content-versioned Service Worker cache busting
+  const hash = crypto.createHash("sha256");
+  const hashTargets = walkFiles(PUBLIC).filter((f) => /\.(css|js|html|ico)$/.test(f));
+  for (const file of hashTargets) {
+    hash.update(path.relative(PUBLIC, file).replaceAll("\\", "/"));
+    hash.update(readFileSync(file));
+  }
+  const swBuildHash = hash.digest("hex").slice(0, 12);
+
+  const swSource = readFileSync(path.join(FRONTEND, "sw.js"), "utf8").replaceAll(
+    "__SW_BUILD_HASH__",
+    swBuildHash
+  );
+  const swMin = await transform(swSource, {
+    loader: "js",
+    minify: true,
+    format: "iife",
+    target: "es2020",
+  });
+  writeFileSync(path.join(PUBLIC, "sw.js"), swMin.code, "utf8");
+
+  console.log(
+    `Built app.min.css (${Buffer.byteLength(combinedCss, "utf8")}B -> ${Buffer.byteLength(minBundle.code, "utf8")}B), ` +
+      `${jsFiles.length} JS modules (${rawJsBytes}B -> ${minJsBytes}B), ` +
+      `sw.js (hash=${swBuildHash}, ${Buffer.byteLength(swMin.code, "utf8")}B)`
+  );
+}
+
+build().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

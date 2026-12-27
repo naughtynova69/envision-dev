@@ -5,6 +5,20 @@
 
 const TOKEN_KEY = "envision_token";
 const USER_KEY = "envision_user";
+const HEALTH_CACHE_KEY = "envision_health_cache";
+const HEALTH_CACHE_MAX_AGE_MS = 10_000;
+const HEALTH_CACHE_STALE_REFRESH_MS = 5_000;
+const SWR_KEY_PREFIX = "envision_swr_";
+
+const ETAG_CACHE_PATHS = new Set([
+  "/api/live/graph-snapshot",
+  "/api/v1/live/graph-snapshot",
+  "/api/auth/colleges",
+  "/api/v1/auth/colleges",
+]);
+
+const _inFlightGets = new Map();
+const _etagCache = new Map();
 
 const NO_REFRESH_PATHS = new Set([
   "/api/auth/login",
@@ -212,9 +226,61 @@ export function getCurrentUserMeta() {
   }
 }
 
+export function readSwrCache(key, maxAgeMs = 60_000) {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || typeof parsed.ts !== "number") {
+      return null;
+    }
+    if (Date.now() - parsed.ts > maxAgeMs) {
+      return null;
+    }
+    return parsed.data ?? null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function writeSwrCache(key, data) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data }));
+  } catch (_) {
+    // Ignore storage quota / private mode failures.
+  }
+}
+
+export function invalidateHealthCache() {
+  try {
+    sessionStorage.removeItem(HEALTH_CACHE_KEY);
+  } catch (_) {
+    // Ignore storage failures.
+  }
+  _inFlightGets.delete("/api/health");
+  _inFlightGets.delete("/api/v1/health");
+}
+
 export function clearSession() {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);
+  try {
+    sessionStorage.removeItem(HEALTH_CACHE_KEY);
+    const toRemove = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const k = sessionStorage.key(i);
+      if (k && (k.startsWith(SWR_KEY_PREFIX) || k.startsWith("envision_health_"))) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) {
+      sessionStorage.removeItem(k);
+    }
+  } catch (_) {
+    // Ignore storage failures.
+  }
+  _inFlightGets.clear();
+  _etagCache.clear();
 }
 
 export function generateIdempotencyKey(prefix = "env") {
@@ -429,12 +495,39 @@ export async function apiFetch(path, options = {}) {
     autoIdempotency = false,
     skipAuthRefresh = false,
     rawResponse = false,
+    bypassDedupe = false,
     headers: customHeaders = {},
     ...fetchOptions
   } = options;
 
   const method = String(fetchOptions.method || "GET").toUpperCase();
   const isMutating = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+  const cleanPath = normalizePath(path);
+  const isHealthPath = cleanPath === "/api/health" || cleanPath === "/api/v1/health";
+  const isEtagPath = method === "GET" && !rawResponse && ETAG_CACHE_PATHS.has(cleanPath);
+
+  if (method === "GET" && !rawResponse && !bypassDedupe && isHealthPath) {
+    try {
+      const rawHealth = sessionStorage.getItem(HEALTH_CACHE_KEY);
+      if (rawHealth) {
+        const cachedHealth = JSON.parse(rawHealth);
+        const ageMs = cachedHealth && typeof cachedHealth.ts === "number" ? Date.now() - cachedHealth.ts : Infinity;
+        if (ageMs < HEALTH_CACHE_MAX_AGE_MS && cachedHealth.data) {
+          if (ageMs > HEALTH_CACHE_STALE_REFRESH_MS && !_inFlightGets.has(path)) {
+            void apiFetch(path, { ...options, bypassDedupe: true }).catch(() => {});
+          }
+          return cachedHealth.data;
+        }
+      }
+    } catch (_) {
+      // Fall through to network fetch.
+    }
+  }
+
+  const canDedupe = method === "GET" && !rawResponse && !bypassDedupe && !fetchOptions.signal;
+  if (canDedupe && _inFlightGets.has(path)) {
+    return _inFlightGets.get(path);
+  }
 
   const buildHeaders = (bearerToken) => {
     const h = { ...customHeaders };
@@ -444,6 +537,12 @@ export async function apiFetch(path, options = {}) {
     if (bearerToken) {
       h["Authorization"] = `Bearer ${bearerToken}`;
     }
+    if (isEtagPath && !h["If-None-Match"] && !h["if-none-match"]) {
+      const cached = _etagCache.get(path);
+      if (cached && cached.etag) {
+        h["If-None-Match"] = cached.etag;
+      }
+    }
     if (idempotencyKey) {
       h["Idempotency-Key"] = idempotencyKey;
     } else if (autoIdempotency && isMutating && !h["Idempotency-Key"] && !h["idempotency-key"]) {
@@ -452,54 +551,90 @@ export async function apiFetch(path, options = {}) {
     return h;
   };
 
-  const initialToken = getToken();
-  let resp = await fetch(path, {
-    ...fetchOptions,
-    credentials: "include",
-    headers: buildHeaders(initialToken),
-  });
+  const runRequest = async () => {
+    const initialToken = getToken();
+    let resp = await fetch(path, {
+      ...fetchOptions,
+      credentials: "include",
+      headers: buildHeaders(initialToken),
+    });
 
-  const cleanPath = normalizePath(path);
-  let shouldLogoutOn401 = false;
-  if (resp.status === 401 && !skipAuthRefresh && !NO_REFRESH_PATHS.has(cleanPath)) {
-    const latestToken = getToken();
-    const refreshed =
-      latestToken && latestToken !== initialToken ? true : await tryRefreshSession();
-    if (refreshed) {
-      resp = await fetch(path, {
-        ...fetchOptions,
-        credentials: "include",
-        headers: buildHeaders(getToken()),
-      });
-      if (resp.status === 401) {
+    let shouldLogoutOn401 = false;
+    if (resp.status === 401 && !skipAuthRefresh && !NO_REFRESH_PATHS.has(cleanPath)) {
+      const latestToken = getToken();
+      const refreshed =
+        latestToken && latestToken !== initialToken ? true : await tryRefreshSession();
+      if (refreshed) {
+        resp = await fetch(path, {
+          ...fetchOptions,
+          credentials: "include",
+          headers: buildHeaders(getToken()),
+        });
+        if (resp.status === 401) {
+          shouldLogoutOn401 = true;
+        }
+      } else if (lastRefreshStatus === 401) {
         shouldLogoutOn401 = true;
       }
-    } else if (lastRefreshStatus === 401) {
-      shouldLogoutOn401 = true;
     }
-  }
 
-  if (rawResponse) {
+    if (isEtagPath && resp.status === 304) {
+      const cached = _etagCache.get(path);
+      if (cached && cached.data !== undefined) {
+        return cached.data;
+      }
+    }
+
+    if (rawResponse) {
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => null);
+        const apiErr = parseApiErrorPayload(resp, errData);
+        if (shouldLogoutOn401) {
+          await logout({ skipRequest: true });
+        }
+        throw apiErr;
+      }
+      return resp;
+    }
+
+    const data = await resp.json().catch(() => null);
     if (!resp.ok) {
-      const errData = await resp.json().catch(() => null);
-      const apiErr = parseApiErrorPayload(resp, errData);
+      const apiErr = parseApiErrorPayload(resp, data);
       if (shouldLogoutOn401) {
         await logout({ skipRequest: true });
       }
       throw apiErr;
     }
-    return resp;
+
+    if (isHealthPath && method === "GET" && data) {
+      try {
+        sessionStorage.setItem(HEALTH_CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
+      } catch (_) {
+        // Ignore storage failures.
+      }
+    }
+
+    if (isEtagPath && data !== null) {
+      const etag = resp.headers.get("ETag");
+      if (etag) {
+        _etagCache.set(path, { etag, data });
+      }
+    }
+
+    return data;
+  };
+
+  if (!canDedupe) {
+    return runRequest();
   }
 
-  const data = await resp.json().catch(() => null);
-  if (!resp.ok) {
-    const apiErr = parseApiErrorPayload(resp, data);
-    if (shouldLogoutOn401) {
-      await logout({ skipRequest: true });
+  const promise = runRequest().finally(() => {
+    if (_inFlightGets.get(path) === promise) {
+      _inFlightGets.delete(path);
     }
-    throw apiErr;
-  }
-  return data;
+  });
+  _inFlightGets.set(path, promise);
+  return promise;
 }
 
 // ---------------------------------------------------------------------------

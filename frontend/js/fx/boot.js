@@ -11,6 +11,22 @@ function activateAsyncFonts() {
   });
 }
 
+function registerServiceWorker() {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return;
+  }
+  const register = () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+      // Ignore SW registration failures (e.g., restricted/private mode).
+    });
+  };
+  if (document.readyState === "complete") {
+    register();
+  } else {
+    window.addEventListener("load", register, { once: true });
+  }
+}
+
 function prefetchRoute(href) {
   if (!href || PREFETCHED_URLS.has(href)) return;
   try {
@@ -67,6 +83,7 @@ function runBoot() {
   let destroyed = false;
 
   activateAsyncFonts();
+  registerServiceWorker();
 
   try {
     stopPrefetch = initRoutePrefetcher();

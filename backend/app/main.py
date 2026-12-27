@@ -265,6 +265,23 @@ def create_app(
     def favicon() -> Response:
         return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
 
+    @app.get("/sw.js", include_in_schema=False)
+    def service_worker() -> Response:
+        sw_path = FRONTEND_DIR / "sw.js"
+        if not sw_path.is_file():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "NOT_FOUND", "message": "Service worker not found"},
+            )
+        return Response(
+            content=sw_path.read_text(encoding="utf-8"),
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache",
+                "Service-Worker-Allowed": "/",
+            },
+        )
+
     # Serve frontend static assets & HTML routes safely
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")

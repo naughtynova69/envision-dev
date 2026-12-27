@@ -12,6 +12,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Optional
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
@@ -890,3 +891,81 @@ def test_qr_postgres_for_update_of_u_and_single_query_volunteer_check(
         assert query_count == 1
         assert "assigned_volunteer_id" not in game
         assert int(game["id"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# 9. L1 micro-cache & service worker route
+# ---------------------------------------------------------------------------
+def test_cache_service_l1_micro_cache_and_invalidation() -> None:
+    """CacheService mirrors writes into L1 RAM, serves L1 hits without Redis GET, and clears both on delete."""
+
+    class _FakeRedisClient:
+        def __init__(self) -> None:
+            self.store: dict[str, Any] = {}
+            self.get_calls = 0
+            self.setex_calls = 0
+            self.delete_calls = 0
+
+        def get(self, key: str) -> Any:
+            self.get_calls += 1
+            return self.store.get(key)
+
+        def setex(self, key: str, ttl: int, value: Any) -> None:
+            self.setex_calls += 1
+            self.store[key] = value
+
+        def delete(self, *keys: str) -> int:
+            self.delete_calls += 1
+            removed = 0
+            for key in keys:
+                if self.store.pop(key, None) is not None:
+                    removed += 1
+            return removed
+
+    fake_redis = _FakeRedisClient()
+    with patch.object(CacheService, "_try_connect_redis", return_value=None):
+        cache = CacheService(redis_url="redis://fake:6379", default_ttl=60)
+    cache._redis_client = fake_redis
+
+    cache.set_json("k1", {"ok": True}, ttl_seconds=60, l1_ttl_seconds=5.0)
+    assert fake_redis.setex_calls == 1
+    assert "k1" in fake_redis.store
+
+    assert cache.get_json("k1", l1_ttl_seconds=5.0) == {"ok": True}
+    assert fake_redis.get_calls == 0
+
+    cache.set_str("s1", "hello", ttl_seconds=60, l1_ttl_seconds=5.0)
+    assert fake_redis.setex_calls == 2
+    assert cache.get_str("s1", l1_ttl_seconds=5.0) == "hello"
+    assert fake_redis.get_calls == 0
+
+    cache.delete("k1", "s1")
+    assert fake_redis.delete_calls == 1
+    assert cache.get_json("k1", l1_ttl_seconds=5.0) is None
+    assert cache.get_str("s1", l1_ttl_seconds=5.0) is None
+    assert fake_redis.get_calls == 2
+
+
+def test_service_worker_route_serves_js_with_no_cache(tmp_path: Path) -> None:
+    """GET /sw.js serves the service worker JS with no-cache and Service-Worker-Allowed: /."""
+    db_path = tmp_path / "sw_route.db"
+    cfg = Settings(
+        environment="test",
+        database_url=f"sqlite:///{db_path.as_posix()}",
+        jwt_secret="j" * 48,
+        qr_hmac_secret="q" * 48,
+        disable_challenge_for_tests=True,
+    )
+    app = create_app(settings=cfg, seed_on_startup=False, enable_rate_limit=False)
+    try:
+        with TestClient(app) as client:
+            resp = client.get("/sw.js")
+            assert resp.status_code == 200
+            assert "application/javascript" in resp.headers.get("content-type", "")
+            assert resp.headers.get("cache-control") == "no-cache"
+            assert resp.headers.get("service-worker-allowed") == "/"
+            assert "SW_VERSION" in resp.text
+    finally:
+        db = getattr(app.state, "db", None)
+        if db is not None:
+            db.close()

@@ -14,6 +14,7 @@ import time
 from typing import Any, Optional
 import weakref
 
+from ..cache import CacheService
 from ..db import DBConnection, Database
 from ..engine.telemetry_engine import (
     SingleFlightGroup,
@@ -397,11 +398,19 @@ class LiveGraphAggregator:
 
             if self._cache is not None and getattr(self._cache, "is_redis_active", False):
                 try:
-                    self._cache.set_json(
-                        LIVE_GRAPH_CACHE_KEY,
-                        snapshot_dict,
-                        ttl_seconds=self.redis_snapshot_ttl_seconds,
-                    )
+                    if isinstance(self._cache, CacheService):
+                        self._cache.set_json(
+                            LIVE_GRAPH_CACHE_KEY,
+                            snapshot_dict,
+                            ttl_seconds=self.redis_snapshot_ttl_seconds,
+                            l1_ttl_seconds=2.0,
+                        )
+                    else:
+                        self._cache.set_json(
+                            LIVE_GRAPH_CACHE_KEY,
+                            snapshot_dict,
+                            ttl_seconds=self.redis_snapshot_ttl_seconds,
+                        )
                 except Exception:
                     pass
 
@@ -512,7 +521,11 @@ class LiveGraphAggregator:
 
         if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
             try:
-                cached = self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
+                cached = (
+                    self._cache.get_json(LIVE_GRAPH_CACHE_KEY, l1_ttl_seconds=2.0)
+                    if isinstance(self._cache, CacheService)
+                    else self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
+                )
                 if isinstance(cached, dict):
                     cached_bytes = dumps_json_bytes(cached)
                     return cached_bytes, compute_etag(cached_bytes)

@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
-from ..cache import PUBLIC_COLLEGES_CACHE_KEY
+from ..cache import CacheService, PUBLIC_COLLEGES_CACHE_KEY
 from ..config import Settings
 from ..db import DBConnection, Database, DuplicateRecordError
 from ..middleware import ChallengeService
@@ -1013,13 +1013,17 @@ def list_colleges(
     """Return approved colleges and active CC codes for registration dropdowns."""
     cache = getattr(request.app.state, "cache", None) if request is not None else None
     if cache is not None and hasattr(cache, "get_str"):
-        cached_json = cache.get_str(PUBLIC_COLLEGES_CACHE_KEY)
+        cached_json = (
+            cache.get_str(PUBLIC_COLLEGES_CACHE_KEY, l1_ttl_seconds=15.0)
+            if isinstance(cache, CacheService)
+            else cache.get_str(PUBLIC_COLLEGES_CACHE_KEY)
+        )
         if cached_json is not None:
             payload_bytes = cached_json.encode("utf-8")
             etag = _weak_etag(payload_bytes)
             cache_headers = {
                 "ETag": etag,
-                "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+                "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=86400",
             }
             if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
                 return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
@@ -1069,7 +1073,15 @@ def list_colleges(
     )
     payload_json = payload.model_dump_json()
     if cache is not None and hasattr(cache, "set_str"):
-        cache.set_str(PUBLIC_COLLEGES_CACHE_KEY, payload_json, ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS)
+        if isinstance(cache, CacheService):
+            cache.set_str(
+                PUBLIC_COLLEGES_CACHE_KEY,
+                payload_json,
+                ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS,
+                l1_ttl_seconds=15.0,
+            )
+        else:
+            cache.set_str(PUBLIC_COLLEGES_CACHE_KEY, payload_json, ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS)
 
     if request is None:
         return payload
@@ -1078,7 +1090,7 @@ def list_colleges(
     etag = _weak_etag(payload_bytes)
     cache_headers = {
         "ETag": etag,
-        "Cache-Control": "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+        "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=86400",
     }
     if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)

@@ -3,7 +3,9 @@ import {
   escapeHtml,
   formatTimestamp,
   getToken,
+  readSwrCache,
   requireAuthPage,
+  writeSwrCache,
 } from "./api.js";
 import { initShell, showToast } from "./nav.js";
 
@@ -498,6 +500,7 @@ velCountBtn.addEventListener("click", () => {
 async function loadSnapshot(notifyToast = false) {
   try {
     const snapshot = await apiFetch("/api/live/graph-snapshot", { method: "GET" });
+    writeSwrCache("envision_swr_live_graph", snapshot);
     renderSnapshot(snapshot);
     if (notifyToast) {
       showToast("Live Graph snapshot refreshed.", "success", 2500);
@@ -611,6 +614,11 @@ async function bootstrap() {
     activePath: "/home",
     onRefresh: () => loadSnapshot(true),
   });
+
+  const cachedSnapshot = readSwrCache("envision_swr_live_graph", 60_000);
+  if (cachedSnapshot) {
+    renderSnapshot(cachedSnapshot);
+  }
 
   const [health] = await Promise.all([
     apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null),

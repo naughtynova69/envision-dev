@@ -203,12 +203,22 @@ class CacheService:
         with self._lock:
             return self._redis_client is not None
 
-    def get_json(self, key: str) -> Optional[Any]:
+    def get_json(self, key: str, *, l1_ttl_seconds: float = 0.0) -> Optional[Any]:
+        if l1_ttl_seconds > 0:
+            raw_l1 = self._local.get(key)
+            if raw_l1 is not None:
+                try:
+                    return json.loads(raw_l1) if isinstance(raw_l1, str) else raw_l1
+                except (TypeError, ValueError):
+                    self._local.delete(key)
+
         client = self._get_redis_client()
         if client is not None:
             try:
                 raw = client.get(key)
                 if raw is not None:
+                    if l1_ttl_seconds > 0:
+                        self._local.set(key, raw, ttl_seconds=l1_ttl_seconds)
                     return json.loads(raw)
                 return None
             except Exception as exc:
@@ -224,7 +234,14 @@ class CacheService:
             self._local.delete(key)
             return None
 
-    def set_json(self, key: str, value: Any, ttl_seconds: Optional[int] = None) -> None:
+    def set_json(
+        self,
+        key: str,
+        value: Any,
+        ttl_seconds: Optional[int] = None,
+        *,
+        l1_ttl_seconds: float = 0.0,
+    ) -> None:
         ttl = self.default_ttl if ttl_seconds is None else int(ttl_seconds)
         payload = json.dumps(value, default=str)
 
@@ -233,24 +250,33 @@ class CacheService:
             try:
                 if ttl <= 0:
                     client.delete(key)
+                    self._local.delete(key)
                 else:
                     client.setex(key, ttl, payload)
+                    if l1_ttl_seconds > 0:
+                        self._local.set(key, payload, ttl_seconds=l1_ttl_seconds)
                 return
             except Exception as exc:
                 self._trip_circuit("set", exc)
 
         self._local.set(key, payload, ttl_seconds=float(ttl))
 
-    def get_str(self, key: str) -> Optional[str]:
+    def get_str(self, key: str, *, l1_ttl_seconds: float = 0.0) -> Optional[str]:
+        if l1_ttl_seconds > 0:
+            raw_l1 = self._local.get(key)
+            if raw_l1 is not None:
+                return raw_l1 if isinstance(raw_l1, str) else str(raw_l1)
+
         client = self._get_redis_client()
         if client is not None:
             try:
                 raw = client.get(key)
                 if raw is None:
                     return None
-                if isinstance(raw, (bytes, bytearray)):
-                    return raw.decode("utf-8")
-                return raw if isinstance(raw, str) else str(raw)
+                decoded = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else (raw if isinstance(raw, str) else str(raw))
+                if l1_ttl_seconds > 0:
+                    self._local.set(key, decoded, ttl_seconds=l1_ttl_seconds)
+                return decoded
             except Exception as exc:
                 self._trip_circuit("get", exc)
 
@@ -259,7 +285,14 @@ class CacheService:
             return None
         return raw_local if isinstance(raw_local, str) else str(raw_local)
 
-    def set_str(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> None:
+    def set_str(
+        self,
+        key: str,
+        value: str,
+        ttl_seconds: Optional[int] = None,
+        *,
+        l1_ttl_seconds: float = 0.0,
+    ) -> None:
         ttl = self.default_ttl if ttl_seconds is None else int(ttl_seconds)
         payload = value if isinstance(value, str) else str(value)
 
@@ -268,8 +301,11 @@ class CacheService:
             try:
                 if ttl <= 0:
                     client.delete(key)
+                    self._local.delete(key)
                 else:
                     client.setex(key, ttl, payload)
+                    if l1_ttl_seconds > 0:
+                        self._local.set(key, payload, ttl_seconds=l1_ttl_seconds)
                 return
             except Exception as exc:
                 self._trip_circuit("set", exc)
