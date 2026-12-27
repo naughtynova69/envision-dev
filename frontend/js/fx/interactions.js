@@ -22,8 +22,8 @@ const TILT_PAUSE_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
 
 const MAX_MAGNETIC_PX = 7;
 const MAGNETIC_PULL = 0.28;
-const MAGNETIC_MOVE_TRANSITION = "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)";
-const MAGNETIC_SPRING_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+const MAGNETIC_MOVE_TRANSITION = "transform 120ms cubic-bezier(0.22, 1, 0.36, 1), scale 280ms cubic-bezier(0.22, 1, 0.36, 1)";
+const MAGNETIC_SPRING_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), scale 280ms cubic-bezier(0.22, 1, 0.36, 1)";
 const MAGNETIC_PRESS_SCALE = 0.96;
 
 const INTERACTIVE_SELECTOR = "[data-cursor], a, button, input, select, textarea";
@@ -177,22 +177,20 @@ export function initInteractions() {
   let targetY = 0;
   let hasPosition = false;
   let cursorVisible = false;
-  let cursorPressed = false;
   let currentBadgeLabel = "";
   let cursorRafId = 0;
 
   const tiltBindings = new Map();
   const magneticBindings = new Map();
 
-  function applyCursorTransform(el, x, y, scale) {
-    const base = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) translate(-50%, -50%)`;
-    el.style.transform = scale === 1 ? base : `${base} scale(${scale})`;
+  function applyCursorTransform(el, x, y) {
+    el.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
   }
 
   function renderCursorPositions() {
-    applyCursorTransform(cursorDot, dotX, dotY, cursorPressed ? 0.72 : 1);
-    applyCursorTransform(cursorRing, ringX, ringY, cursorPressed ? 0.84 : 1);
-    applyCursorTransform(cursorBadge, ringX, ringY, cursorPressed ? 0.92 : 1);
+    applyCursorTransform(cursorDot, dotX, dotY);
+    applyCursorTransform(cursorRing, ringX, ringY);
+    applyCursorTransform(cursorBadge, ringX, ringY);
   }
 
   function stopCursorRaf() {
@@ -240,13 +238,9 @@ export function initInteractions() {
   }
 
   function setCursorPressed(pressed) {
-    cursorPressed = pressed;
     cursorDot.classList.toggle("is-pressed", pressed);
     cursorRing.classList.toggle("is-pressed", pressed);
     cursorBadge.classList.toggle("is-pressed", pressed);
-    if (hasPosition) {
-      renderCursorPositions();
-    }
   }
 
   function setCursorTargetFromEvent(eventTarget) {
@@ -268,6 +262,7 @@ export function initInteractions() {
     }
 
     cursorDot.classList.toggle("is-active", cursorVisible && isInteractive);
+    cursorDot.classList.toggle("is-badge", cursorVisible && showBadge);
     cursorRing.classList.toggle("is-active", cursorVisible && isInteractive);
     cursorRing.classList.toggle("is-badge", cursorVisible && showBadge);
     cursorBadge.classList.toggle("is-active", cursorVisible && showBadge);
@@ -499,12 +494,11 @@ export function initInteractions() {
     }
 
     function applyTransform() {
-      if (offsetX === 0 && offsetY === 0 && !isPressed) {
-        el.style.transform = "";
-        return;
-      }
-      const scalePart = isPressed ? ` scale(${MAGNETIC_PRESS_SCALE})` : "";
-      el.style.transform = `translate3d(${offsetX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)${scalePart}`;
+      el.style.transform =
+        offsetX === 0 && offsetY === 0
+          ? ""
+          : `translate3d(${offsetX.toFixed(2)}px, ${offsetY.toFixed(2)}px, 0)`;
+      el.style.scale = isPressed ? String(MAGNETIC_PRESS_SCALE) : "";
     }
 
     function flushMagnetic() {
@@ -553,6 +547,7 @@ export function initInteractions() {
       isPressed = false;
       el.style.transition = MAGNETIC_SPRING_TRANSITION;
       el.style.transform = "";
+      el.style.scale = "";
     }
 
     el.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -569,6 +564,7 @@ export function initInteractions() {
       el.removeEventListener("pointercancel", onPointerUp);
       el.removeEventListener("pointerleave", onPointerLeave);
       el.style.transform = "";
+      el.style.scale = "";
       el.style.transition = "";
     });
   }
