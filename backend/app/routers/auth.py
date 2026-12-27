@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
+from ..cache import PUBLIC_COLLEGES_CACHE_KEY
 from ..config import Settings
 from ..db import DBConnection, Database, DuplicateRecordError
 from ..middleware import ChallengeService
@@ -53,11 +54,17 @@ from ..security import (
 )
 from ..seed import generate_qr_secret, generate_static_qr_code
 
+try:
+    from ..engine.fast_json import compute_weak_etag as _compute_weak_etag
+except ImportError:
+    _compute_weak_etag = None  # type: ignore[assignment]
+
 logger = logging.getLogger("envision.auth")
 
 REFRESH_COOKIE_NAME = "envision_refresh"
 REFRESH_COOKIE_PATH = "/api"
 OTP_TARGET_COOLDOWN_SECONDS = 60.0
+_PUBLIC_COLLEGES_TTL_SECONDS = 60
 
 _STATE_INIT_LOCK = threading.Lock()
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -73,6 +80,41 @@ def _bool_param(conn: DBConnection, value: bool) -> Any:
 
 def _true_literal(db: Database) -> str:
     return "TRUE" if db.is_postgres else "1"
+
+
+def _weak_etag(payload_bytes: bytes) -> str:
+    if _compute_weak_etag is not None:
+        return _compute_weak_etag(payload_bytes)
+    return f'W/"{hashlib.sha256(payload_bytes).hexdigest()[:16]}"'
+
+
+def _etag_matches(if_none_match: Optional[str], current_etag: str) -> bool:
+    if not if_none_match:
+        return False
+    target = current_etag.strip()
+    if target.startswith("W/"):
+        target = target[2:].strip()
+    for raw_tag in if_none_match.split(","):
+        candidate = raw_tag.strip()
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/"):
+            candidate = candidate[2:].strip()
+        if candidate == target:
+            return True
+    return False
+
+
+def _invalidate_public_colleges_cache(request: Optional[Request]) -> None:
+    if request is None:
+        return
+    cache = getattr(request.app.state, "cache", None)
+    if cache is None:
+        return
+    if hasattr(cache, "invalidate_catalog_caches"):
+        cache.invalidate_catalog_caches()
+    elif hasattr(cache, "delete"):
+        cache.delete(PUBLIC_COLLEGES_CACHE_KEY)
 
 
 def _resolve_request_id(request: Request) -> str:
@@ -660,6 +702,9 @@ def register_student(
             },
         )
 
+    if custom_college_name:
+        _invalidate_public_colleges_cache(request)
+
     access_token = create_access_token(
         user_id=user_id,
         role="student",
@@ -961,8 +1006,23 @@ def me(user: AuthenticatedUser = Depends(get_current_user)) -> UserProfile:
 
 @_v2_router.get("/colleges", response_model=CollegesListResponse)
 @_v1_router.get("/colleges", response_model=CollegesListResponse)
-def list_colleges(db: Database = Depends(get_db)) -> CollegesListResponse:
+def list_colleges(
+    request: Request = None,  # type: ignore[assignment]
+    db: Database = Depends(get_db),
+) -> Any:
     """Return approved colleges and active CC codes for registration dropdowns."""
+    cache = getattr(request.app.state, "cache", None) if request is not None else None
+    if cache is not None and hasattr(cache, "get_str"):
+        cached_json = cache.get_str(PUBLIC_COLLEGES_CACHE_KEY)
+        if cached_json is not None:
+            payload_bytes = cached_json.encode("utf-8")
+            etag = _weak_etag(payload_bytes)
+            if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+            if request is not None:
+                return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
+            return CollegesListResponse.model_validate_json(payload_bytes)
+
     true_lit = _true_literal(db)
     with db.connection() as conn:
         college_rows = conn.fetchall(
@@ -982,7 +1042,7 @@ def list_colleges(db: Database = Depends(get_db)) -> CollegesListResponse:
             """
         )
 
-    return CollegesListResponse(
+    payload = CollegesListResponse(
         colleges=[
             CollegeOption(
                 id=int(r["id"]),
@@ -1003,6 +1063,18 @@ def list_colleges(db: Database = Depends(get_db)) -> CollegesListResponse:
             for r in cc_rows
         ],
     )
+    payload_json = payload.model_dump_json()
+    if cache is not None and hasattr(cache, "set_str"):
+        cache.set_str(PUBLIC_COLLEGES_CACHE_KEY, payload_json, ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS)
+
+    if request is None:
+        return payload
+
+    payload_bytes = payload_json.encode("utf-8")
+    etag = _weak_etag(payload_bytes)
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
 
 
 router.include_router(_v2_router)

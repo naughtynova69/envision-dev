@@ -20,6 +20,9 @@ COMPETITION_CACHE_KEYS = (
     "envision:live:graph_snapshot",
 )
 
+PUBLIC_COLLEGES_CACHE_KEY = "envision:public:colleges"
+AUDIT_MODE_CACHE_KEY = "envision:sys:audit_mode"
+
 
 def _log_cache_event(level: int, event: str, **fields: Any) -> None:
     payload = {"event": event, **fields}
@@ -231,6 +234,41 @@ class CacheService:
 
         self._local.set(key, payload, ttl_seconds=float(ttl))
 
+    def get_str(self, key: str) -> Optional[str]:
+        client = self._get_redis_client()
+        if client is not None:
+            try:
+                raw = client.get(key)
+                if raw is None:
+                    return None
+                if isinstance(raw, (bytes, bytearray)):
+                    return raw.decode("utf-8")
+                return raw if isinstance(raw, str) else str(raw)
+            except Exception as exc:
+                self._trip_circuit("get", exc)
+
+        raw_local = self._local.get(key)
+        if raw_local is None:
+            return None
+        return raw_local if isinstance(raw_local, str) else str(raw_local)
+
+    def set_str(self, key: str, value: str, ttl_seconds: Optional[int] = None) -> None:
+        ttl = self.default_ttl if ttl_seconds is None else int(ttl_seconds)
+        payload = value if isinstance(value, str) else str(value)
+
+        client = self._get_redis_client()
+        if client is not None:
+            try:
+                if ttl <= 0:
+                    client.delete(key)
+                else:
+                    client.setex(key, ttl, payload)
+                return
+            except Exception as exc:
+                self._trip_circuit("set", exc)
+
+        self._local.set(key, payload, ttl_seconds=float(ttl))
+
     def delete(self, *keys: str) -> None:
         if not keys:
             return
@@ -245,6 +283,10 @@ class CacheService:
     def invalidate_competition_caches(self) -> None:
         """Invalidate all cached admin competition and live-graph aggregates."""
         self.delete(*COMPETITION_CACHE_KEYS)
+
+    def invalidate_catalog_caches(self) -> None:
+        """Invalidate cached public catalog payloads (approved colleges and CC codes)."""
+        self.delete(PUBLIC_COLLEGES_CACHE_KEY)
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
