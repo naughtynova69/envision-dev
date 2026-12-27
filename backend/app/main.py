@@ -17,6 +17,10 @@ from fastapi.staticfiles import StaticFiles
 from .cache import CacheService
 from .config import Settings, get_settings, is_serverless_runtime
 from .db import Database
+from .engine.fast_json import HAS_ORJSON
+from .engine.http_engine import HttpPerformanceEngineMiddleware
+from .engine.metrics import ENGINE_METRICS
+from .engine.session_store import SESSION_STORE
 from .middleware import ChallengeService, EdgeShieldMiddleware, install_error_handlers
 from .otp import OTPService
 from .rate_limit import APIRateLimitMiddleware, BoundedTokenBucketShield, limiter
@@ -107,6 +111,7 @@ def create_app(
                 seed_demo_data(db, settings=cfg, seed_demo_users=True)
 
         cache = CacheService(redis_url=cfg.redis_url, default_ttl=cfg.cache_ttl_seconds)
+        SESSION_STORE.bind_cache(cache)
         live_graph = LiveGraphAggregator(
             db=db,
             cache=cache,
@@ -136,6 +141,7 @@ def create_app(
             yield
         finally:
             live_graph.close()
+            SESSION_STORE.clear_cache()
             db.close()
             logger.info(json.dumps({"event": "app_shutdown_complete"}))
 
@@ -174,6 +180,7 @@ def create_app(
     )
     if enable_rate_limit:
         app.add_middleware(APIRateLimitMiddleware)
+    app.add_middleware(HttpPerformanceEngineMiddleware)
     app.add_middleware(EdgeShieldMiddleware, settings=cfg, shield=shield)
 
     # Mount all API routers
@@ -213,6 +220,10 @@ def create_app(
             "database_active": database_active,
             "redis_active": redis_active,
             "serverless_polling": is_serverless_runtime(cfg),
+            "engine": {
+                "json_backend": "orjson" if HAS_ORJSON else "stdlib",
+                "metrics": ENGINE_METRICS.snapshot(),
+            },
         }
 
     # Serve frontend static assets & HTML routes safely

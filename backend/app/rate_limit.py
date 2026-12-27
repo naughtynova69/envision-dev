@@ -100,12 +100,15 @@ def _is_ip_trusted(
     return any(addr in net for net in networks)
 
 
-def _extract_peer_and_headers(
-    request_or_scope: Union[Request, Mapping[str, Any]],
-) -> tuple[str, dict[str, str]]:
+def _extract_peer_ip(request_or_scope: Union[Request, Mapping[str, Any]]) -> str:
     if isinstance(request_or_scope, Mapping):
         client = request_or_scope.get("client")
-        peer_ip = str(client[0]) if client and len(client) >= 1 and client[0] else "127.0.0.1"
+        return str(client[0]) if client and len(client) >= 1 and client[0] else "127.0.0.1"
+    return request_or_scope.client.host if request_or_scope.client else "127.0.0.1"
+
+
+def _extract_headers(request_or_scope: Union[Request, Mapping[str, Any]]) -> dict[str, str]:
+    if isinstance(request_or_scope, Mapping):
         headers_map: dict[str, str] = {}
         for k, v in request_or_scope.get("headers") or ():
             key = k.decode("latin-1").lower() if isinstance(k, (bytes, bytearray)) else str(k).lower()
@@ -114,11 +117,14 @@ def _extract_peer_and_headers(
                 headers_map[key] = f"{headers_map[key]}, {val}"
             else:
                 headers_map[key] = val
-        return peer_ip, headers_map
+        return headers_map
+    return {k.lower(): v for k, v in request_or_scope.headers.items()}
 
-    peer_ip = request_or_scope.client.host if request_or_scope.client else "127.0.0.1"
-    headers_map = {k.lower(): v for k, v in request_or_scope.headers.items()}
-    return peer_ip, headers_map
+
+def _extract_peer_and_headers(
+    request_or_scope: Union[Request, Mapping[str, Any]],
+) -> tuple[str, dict[str, str]]:
+    return _extract_peer_ip(request_or_scope), _extract_headers(request_or_scope)
 
 
 def _resolve_trusted_proxies_from_request(
@@ -149,10 +155,10 @@ def get_client_ip(
     trusted_proxies: Optional[Sequence[str]] = None,
 ) -> str:
     """Resolve client IP safely without trusting spoofable headers from untrusted peers."""
-    peer_raw, headers = _extract_peer_and_headers(request_or_scope)
-    peer_ip = _is_valid_ip(peer_raw) or "unknown"
-
+    peer_ip = _is_valid_ip(_extract_peer_ip(request_or_scope)) or "unknown"
+    headers: Optional[dict[str, str]] = None
     if _is_vercel_runtime():
+        headers = _extract_headers(request_or_scope)
         xvff = headers.get("x-vercel-forwarded-for", "")
         if xvff:
             for part in xvff.split(","):
@@ -167,6 +173,9 @@ def get_client_ip(
     trust_all, networks = _parse_trusted_networks(proxies)
     if not _is_ip_trusted(peer_ip, trust_all, networks):
         return peer_ip
+
+    if headers is None:
+        headers = _extract_headers(request_or_scope)
 
     xff = headers.get("x-forwarded-for", "")
     if xff:
