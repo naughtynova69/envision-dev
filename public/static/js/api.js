@@ -452,16 +452,19 @@ export async function apiFetch(path, options = {}) {
     return h;
   };
 
+  const initialToken = getToken();
   let resp = await fetch(path, {
     ...fetchOptions,
     credentials: "include",
-    headers: buildHeaders(getToken()),
+    headers: buildHeaders(initialToken),
   });
 
   const cleanPath = normalizePath(path);
   let shouldLogoutOn401 = false;
   if (resp.status === 401 && !skipAuthRefresh && !NO_REFRESH_PATHS.has(cleanPath)) {
-    const refreshed = await tryRefreshSession();
+    const latestToken = getToken();
+    const refreshed =
+      latestToken && latestToken !== initialToken ? true : await tryRefreshSession();
     if (refreshed) {
       resp = await fetch(path, {
         ...fetchOptions,

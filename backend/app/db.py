@@ -726,15 +726,28 @@ def _adapt_sql_placeholders(sql: str, backend: str) -> str:
     return "".join(out)
 
 
-def select_for_update(sql: str, backend: str = "postgres") -> str:
-    """Append `FOR UPDATE` on PostgreSQL; leave unchanged on SQLite (`BEGIN IMMEDIATE`)."""
+def select_for_update(
+    sql: str,
+    backend: str = "postgres",
+    *,
+    of: Optional[str] = None,
+) -> str:
+    """Append `FOR UPDATE` (or `FOR UPDATE OF <table>`) on PostgreSQL; unchanged on SQLite."""
     cleaned = sql.rstrip()
     has_semicolon = cleaned.endswith(";")
     if has_semicolon:
         cleaned = cleaned[:-1].rstrip()
 
-    if backend == "postgres" and not cleaned.lower().endswith("for update"):
-        cleaned = f"{cleaned} FOR UPDATE"
+    if backend == "postgres" and not re.search(
+        r"\bfor\s+update(?:\s+of\s+[a-zA-Z0-9_.,\s]+)?$",
+        cleaned,
+        re.IGNORECASE,
+    ):
+        clean_of = (of or "").strip()
+        if clean_of:
+            cleaned = f"{cleaned} FOR UPDATE OF {clean_of}"
+        else:
+            cleaned = f"{cleaned} FOR UPDATE"
 
     return f"{cleaned};" if has_semicolon else cleaned
 
@@ -801,9 +814,9 @@ class DBConnection:
     def _adapt_sql(self, sql: str) -> str:
         return _adapt_sql_placeholders(sql, self.backend)
 
-    def select_for_update(self, sql: str) -> str:
-        """Return SQL with `FOR UPDATE` on PostgreSQL and unchanged on SQLite."""
-        return select_for_update(sql, self.backend)
+    def select_for_update(self, sql: str, *, of: Optional[str] = None) -> str:
+        """Return SQL with `FOR UPDATE` (or `FOR UPDATE OF <table>`) on PostgreSQL."""
+        return select_for_update(sql, self.backend, of=of)
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         adapted = self._adapt_sql(sql)
@@ -835,9 +848,15 @@ class DBConnection:
         cols = [desc[0] for desc in cur.description]
         return dict(zip(cols, row))
 
-    def fetchone_for_update(self, sql: str, params: tuple[Any, ...] = ()) -> Optional[dict[str, Any]]:
-        """Execute a single-row SELECT using `FOR UPDATE` on PostgreSQL."""
-        return self.fetchone(self.select_for_update(sql), params)
+    def fetchone_for_update(
+        self,
+        sql: str,
+        params: tuple[Any, ...] = (),
+        *,
+        of: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Execute a single-row SELECT using `FOR UPDATE` (optionally `OF <table>`) on PostgreSQL."""
+        return self.fetchone(self.select_for_update(sql, of=of), params)
 
     def fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         cur = self.execute(sql, params)
@@ -960,9 +979,9 @@ class Database:
             self._sqlite_conn = conn
         return self._sqlite_conn
 
-    def select_for_update(self, sql: str) -> str:
-        """Return SQL with `FOR UPDATE` on PostgreSQL and unchanged on SQLite."""
-        return select_for_update(sql, self.backend)
+    def select_for_update(self, sql: str, *, of: Optional[str] = None) -> str:
+        """Return SQL with `FOR UPDATE` (or `FOR UPDATE OF <table>`) on PostgreSQL."""
+        return select_for_update(sql, self.backend, of=of)
 
     @contextmanager
     def connection(self) -> Iterator[DBConnection]:

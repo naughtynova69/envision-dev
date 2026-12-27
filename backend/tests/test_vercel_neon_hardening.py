@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from backend.app.config import Settings, get_settings, is_serverless_runtime
-from backend.app.db import Database, _normalize_postgres_url
+from backend.app.db import DBConnection, Database, _normalize_postgres_url, select_for_update
 from backend.app.main import create_app
 from backend.app.middleware import ChallengeService
 from backend.app.rate_limit import BoundedTokenBucketShield, _storage_uri, limiter
@@ -661,3 +661,43 @@ def test_legacy_argon2_hash_transparently_upgrades_to_pep1_on_login(
         assert verify_and_upgrade_user_password(db, uid, "LegacyPass123!", upgraded_hash) is True
     finally:
         db.close()
+
+
+def test_select_for_update_supports_of_clause_and_sqlite_noop() -> None:
+    """select_for_update must emit `FOR UPDATE OF <table>` on Postgres and stay idempotent."""
+    base = "SELECT s.id FROM sessions s LEFT JOIN colleges c ON c.id = s.id WHERE s.id = ?"
+    pg_of = select_for_update(base, "postgres", of="s")
+    assert pg_of.endswith("FOR UPDATE OF s")
+    assert select_for_update(pg_of, "postgres", of="s") == pg_of
+    assert select_for_update(base + ";", "postgres", of="s").endswith("FOR UPDATE OF s;")
+    assert select_for_update(base, "postgres").endswith("FOR UPDATE")
+    assert select_for_update(base, "sqlite", of="s") == base
+
+
+def test_rotate_refresh_session_uses_for_update_of_s_on_postgres() -> None:
+    """rotate_refresh_session must lock only `sessions s` so Postgres allows LEFT JOIN colleges."""
+    captured_sql: list[str] = []
+
+    class _FakeCursor:
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+            captured_sql.append(sql)
+
+        def fetchone(self) -> None:
+            return None
+
+    class _FakeRawConn:
+        def cursor(self) -> _FakeCursor:
+            return _FakeCursor()
+
+    conn = DBConnection(_FakeRawConn(), "postgres")
+    cfg = Settings(environment="test", jwt_secret="j" * 48, qr_hmac_secret="q" * 48)
+
+    with pytest.raises(HTTPException) as exc:
+        rotate_refresh_session(conn, "nonexistent-refresh-token", cfg)
+
+    assert exc.value.status_code == 401
+    assert exc.value.detail["code"] == "INVALID_REFRESH_TOKEN"
+    assert len(captured_sql) == 1
+    assert "LEFT JOIN colleges c" in captured_sql[0]
+    assert captured_sql[0].rstrip().endswith("FOR UPDATE OF s")
+    assert not captured_sql[0].rstrip().endswith("FOR UPDATE")

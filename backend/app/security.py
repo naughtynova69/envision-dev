@@ -677,6 +677,7 @@ def rotate_refresh_session(
             WHERE s.refresh_token_hash = ?
             """,
             (token_hash,),
+            of="s",
         )
 
         if row is None:
