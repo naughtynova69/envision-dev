@@ -212,7 +212,18 @@ def _slowapi_key_func(request: Request) -> str:
 
 
 def _storage_uri() -> str:
-    return os.getenv("RATE_LIMIT_STORAGE_URI", "memory://").strip() or "memory://"
+    explicit = os.getenv("RATE_LIMIT_STORAGE_URI", "").strip()
+    if explicit:
+        return explicit
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        redis_fallback = (
+            os.getenv("REDIS_URL", "").strip()
+            or os.getenv("KV_URL", "").strip()
+            or os.getenv("UPSTASH_REDIS_URL", "").strip()
+        )
+        if redis_fallback:
+            return redis_fallback
+    return "memory://"
 
 
 def _default_limit() -> str:
@@ -227,6 +238,7 @@ limiter = Limiter(
     key_func=_slowapi_key_func,
     default_limits=[_default_limit()],
     storage_uri=_storage_uri(),
+    swallow_errors=True,
 )
 
 

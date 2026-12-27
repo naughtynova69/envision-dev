@@ -69,7 +69,12 @@ async def get_live_graph_aggregator(request: Request) -> LiveGraphAggregator:
             max_per_user = 5
         else:
             max_per_user = None
-        aggregator = LiveGraphAggregator(db=db, max_subscribers_per_user=max_per_user)
+        cache = getattr(request.app.state, "cache", None)
+        aggregator = LiveGraphAggregator(
+            db=db,
+            cache=cache,
+            max_subscribers_per_user=max_per_user,
+        )
         request.app.state.live_graph = aggregator
         return aggregator
 

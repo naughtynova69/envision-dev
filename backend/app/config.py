@@ -409,7 +409,12 @@ def get_settings(env_file: Any = _UNSET) -> Settings:
         db_statement_timeout_ms=_parse_int(
             _get("DB_STATEMENT_TIMEOUT_MS"), 5000, "DB_STATEMENT_TIMEOUT_MS"
         ),
-        redis_url=_get("REDIS_URL", ""),
+        redis_url=(
+            _get("REDIS_URL").strip()
+            or _get("KV_URL").strip()
+            or _get("UPSTASH_REDIS_URL").strip()
+            or ""
+        ),
         cache_ttl_seconds=_parse_int(_get("CACHE_TTL_SECONDS"), 60, "CACHE_TTL_SECONDS"),
         jwt_secret=_get("JWT_SECRET", ""),
         jwt_access_exp_minutes=_parse_int(jwt_exp_raw, 15, "JWT_ACCESS_EXP_MINUTES"),

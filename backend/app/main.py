@@ -107,7 +107,11 @@ def create_app(
                 seed_demo_data(db, settings=cfg, seed_demo_users=True)
 
         cache = CacheService(redis_url=cfg.redis_url, default_ttl=cfg.cache_ttl_seconds)
-        live_graph = LiveGraphAggregator(db=db, max_subscribers_per_user=cfg.live_sse_max_per_user)
+        live_graph = LiveGraphAggregator(
+            db=db,
+            cache=cache,
+            max_subscribers_per_user=cfg.live_sse_max_per_user,
+        )
         otp_service = OTPService(db=db, settings=cfg)
 
         fastapi_app.state.db = db

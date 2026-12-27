@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -15,11 +16,11 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
-from backend.app.config import Settings, is_serverless_runtime
+from backend.app.config import Settings, get_settings, is_serverless_runtime
 from backend.app.db import Database, _normalize_postgres_url
 from backend.app.main import create_app
 from backend.app.middleware import ChallengeService
-from backend.app.rate_limit import BoundedTokenBucketShield
+from backend.app.rate_limit import BoundedTokenBucketShield, _storage_uri, limiter
 from backend.app.routers.auth import _is_https_request
 from backend.app.schemas import AuditLogItem
 from backend.app.security import (
@@ -30,6 +31,7 @@ from backend.app.security import (
     hash_password,
     rotate_refresh_session,
 )
+from backend.app.services.live_graph import LIVE_GRAPH_CACHE_KEY, LiveGraphAggregator
 from backend.app.services.reset_service import (
     ROOT_DIR as RESET_ROOT_DIR,
     _resolve_backup_dir,
@@ -468,3 +470,95 @@ def test_admin_js_serverless_polling_guards_present() -> None:
     assert depth == 0 and end > start, "Unbalanced braces in es.onerror block"
     onerror_block = content[start:end]
     assert "tryRefreshSession(" not in onerror_block
+
+
+def test_settings_resolves_kv_url_and_upstash_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """get_settings resolves redis_url from REDIS_URL, falling back to KV_URL then UPSTASH_REDIS_URL."""
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("KV_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_URL", raising=False)
+    assert get_settings(env_file=None).redis_url == ""
+
+    monkeypatch.setenv("UPSTASH_REDIS_URL", "rediss://upstash.example:6379")
+    assert get_settings(env_file=None).redis_url == "rediss://upstash.example:6379"
+
+    monkeypatch.setenv("KV_URL", "rediss://kv.example:6379")
+    assert get_settings(env_file=None).redis_url == "rediss://kv.example:6379"
+
+    monkeypatch.setenv("REDIS_URL", "rediss://primary.example:6379")
+    assert get_settings(env_file=None).redis_url == "rediss://primary.example:6379"
+
+
+def test_live_graph_uses_shared_redis_cache_and_invalidates_on_dirty(tmp_path: Path) -> None:
+    """LiveGraphAggregator serves cached Redis snapshot without DB query and invalidates on notify_dirty."""
+
+    class _FakeRedisCache:
+        def __init__(self) -> None:
+            self.is_redis_active = True
+            self.store: dict[str, Any] = {}
+            self.deleted_keys: list[str] = []
+            self.set_ttls: list[int | None] = []
+
+        def get_json(self, key: str) -> Any:
+            return self.store.get(key)
+
+        def set_json(self, key: str, value: Any, ttl_seconds: int | None = None) -> None:
+            self.store[key] = value
+            self.set_ttls.append(ttl_seconds)
+
+        def delete(self, *keys: str) -> None:
+            for key in keys:
+                self.deleted_keys.append(key)
+                self.store.pop(key, None)
+
+    db_path = tmp_path / "live_redis.db"
+    db = Database(f"sqlite:///{db_path.as_posix()}")
+    db.init_schema()
+    fake_cache = _FakeRedisCache()
+    fake_cache.store[LIVE_GRAPH_CACHE_KEY] = {
+        "generated_at": "2026-12-27T00:00:00Z",
+        "summary_kpis": {"total_points_distributed": 999},
+    }
+    agg = LiveGraphAggregator(db=db, cache=fake_cache, debounce_seconds=60.0)
+    try:
+        raw = asyncio.run(agg.get_snapshot_json_bytes())
+        assert json.loads(raw)["summary_kpis"]["total_points_distributed"] == 999
+        assert agg.refresh_count == 0
+
+        agg.notify_dirty({"request_id": "req_dirty"})
+        assert LIVE_GRAPH_CACHE_KEY in fake_cache.deleted_keys
+        assert agg.refresh_count == 1
+        assert LIVE_GRAPH_CACHE_KEY in fake_cache.store
+        assert fake_cache.set_ttls == [agg.redis_snapshot_ttl_seconds]
+    finally:
+        agg.close()
+        db.close()
+
+
+def test_rate_limiter_swallows_errors_and_reads_redis_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rate limiter enables swallow_errors and falls back to REDIS_URL/KV_URL/UPSTASH_REDIS_URL outside pytest."""
+    assert limiter._swallow_errors is True
+
+    monkeypatch.delenv("RATE_LIMIT_STORAGE_URI", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.delenv("KV_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_URL", raising=False)
+
+    # Inside pytest (PYTEST_CURRENT_TEST is set), ignore REDIS_URL fallback and use memory://
+    monkeypatch.setenv("REDIS_URL", "rediss://primary.example:6379")
+    assert _storage_uri() == "memory://"
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    assert _storage_uri() == "rediss://primary.example:6379"
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setenv("UPSTASH_REDIS_URL", "rediss://upstash.example:6379")
+    assert _storage_uri() == "rediss://upstash.example:6379"
+
+    monkeypatch.setenv("KV_URL", "rediss://kv.example:6379")
+    assert _storage_uri() == "rediss://kv.example:6379"
+
+    monkeypatch.setenv("RATE_LIMIT_STORAGE_URI", "memory://explicit")
+    assert _storage_uri() == "memory://explicit"

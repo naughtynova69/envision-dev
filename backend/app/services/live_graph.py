@@ -27,6 +27,8 @@ from .admin_service import get_winner_status
 
 logger = logging.getLogger("envision.live_graph")
 
+LIVE_GRAPH_CACHE_KEY = "envision:live:graph_snapshot"
+
 
 class LiveGraphSummaryKPIs(StrictSchema):
     """Aggregate KPI counters included in Live Graph snapshots."""
@@ -272,6 +274,8 @@ class LiveGraphAggregator:
         self,
         db: Database,
         *,
+        cache: Optional[Any] = None,
+        redis_snapshot_ttl_seconds: int = 10,
         debounce_seconds: float = 2.0,
         max_subscribers: int = 250,
         max_subscribers_per_user: Optional[int] = None,
@@ -290,6 +294,8 @@ class LiveGraphAggregator:
             raise ValueError("heartbeat_seconds must be > 0")
 
         self._db = db
+        self._cache = cache
+        self.redis_snapshot_ttl_seconds = max(1, int(redis_snapshot_ttl_seconds))
         self.debounce_seconds = float(debounce_seconds)
         self.max_subscribers = int(max_subscribers)
         self.max_subscribers_per_user = (
@@ -513,6 +519,16 @@ class LiveGraphAggregator:
                     request_id=request_id,
                 )
 
+            if self._cache is not None and getattr(self._cache, "is_redis_active", False):
+                try:
+                    self._cache.set_json(
+                        LIVE_GRAPH_CACHE_KEY,
+                        new_snapshot.model_dump(mode="json"),
+                        ttl_seconds=self.redis_snapshot_ttl_seconds,
+                    )
+                except Exception:
+                    pass
+
             _log_live_event(
                 logging.INFO,
                 "live_graph_snapshot_refreshed",
@@ -542,6 +558,12 @@ class LiveGraphAggregator:
                     self._debounce_timer = None
             else:
                 self._arm_debounce_timer_locked(max(0.01, self.debounce_seconds - elapsed))
+
+        if self._cache is not None:
+            try:
+                self._cache.delete(LIVE_GRAPH_CACHE_KEY)
+            except Exception:
+                pass
 
         if should_refresh_now:
             self._refresh_and_broadcast(reason="dirty_leading_edge", request_id=req_id, force=True)
@@ -608,6 +630,14 @@ class LiveGraphAggregator:
                 and (not self._dirty or (now - self._last_refresh) < self.debounce_seconds)
             ):
                 return self._snapshot_json_bytes
+
+        if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
+            try:
+                cached = self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
+                if isinstance(cached, dict):
+                    return json.dumps(cached, separators=(",", ":"), default=str).encode("utf-8")
+            except Exception:
+                pass
 
         await self.get_snapshot_with_version(force=force, request_id=request_id)
         with self._state_lock:
