@@ -27,6 +27,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .cache import BoundedTTLCache
 from .config import Settings, get_settings, is_serverless_runtime
 from .db import DBConnection, Database
+from .engine.session_store import SESSION_STORE
 
 logger = logging.getLogger("envision.security")
 
@@ -498,15 +499,18 @@ def invalidate_session_cache(session_id: str, *, mark_revoked: bool = True) -> N
     _ACTIVE_SESSION_CACHE.delete(session_id)
     if mark_revoked:
         _REVOKED_SESSION_CACHE.set(session_id, True, ttl_seconds=_REVOKED_CACHE_TTL_SECONDS)
+        SESSION_STORE.mark_session_revoked(session_id)
 
 
 def invalidate_user_auth_cache(user_id: int) -> None:
     """Immediately invalidate all cached sessions for `user_id` (e.g., on deactivation)."""
+    uid = int(user_id)
     _USER_INVALIDATED_AT_CACHE.set(
-        str(int(user_id)),
+        str(uid),
         _next_cache_gen(),
         ttl_seconds=_USER_INVALIDATION_TTL_SECONDS,
     )
+    SESSION_STORE.bump_user_epoch(uid)
 
 
 def clear_session_caches() -> None:
@@ -514,6 +518,58 @@ def clear_session_caches() -> None:
     _ACTIVE_SESSION_CACHE.clear()
     _REVOKED_SESSION_CACHE.clear()
     _USER_INVALIDATED_AT_CACHE.clear()
+
+
+def _serialize_cached_session(user: AuthenticatedUser, session_expires_epoch: float) -> dict[str, Any]:
+    return {
+        "id": int(user.id),
+        "email": str(user.email),
+        "full_name": str(user.full_name),
+        "role": str(user.role),
+        "college_id": int(user.college_id) if user.college_id is not None else None,
+        "college_name": str(user.college_name) if user.college_name else None,
+        "session_id": str(user.session_id),
+        "cc_code": str(user.cc_code) if user.cc_code else None,
+        "custom_college_name": str(user.custom_college_name) if user.custom_college_name else None,
+        "custom_cc_name": str(user.custom_cc_name) if user.custom_cc_name else None,
+        "static_qr_code": str(user.static_qr_code) if user.static_qr_code else None,
+        "qr_secret": str(user.qr_secret) if user.qr_secret else None,
+        "totp_secret": str(user.totp_secret) if user.totp_secret else None,
+        "is_active": bool(user.is_active),
+        "session_expires_epoch": float(session_expires_epoch),
+    }
+
+
+def _deserialize_cached_session(
+    data: dict[str, Any],
+    session_id: str,
+) -> Optional[tuple[AuthenticatedUser, float]]:
+    cached_sid = data.get("session_id")
+    if cached_sid is not None and str(cached_sid) != session_id:
+        return None
+    try:
+        user = AuthenticatedUser(
+            id=int(data["id"]),
+            email=str(data["email"]),
+            full_name=str(data["full_name"]),
+            role=str(data["role"]),
+            college_id=int(data["college_id"]) if data.get("college_id") is not None else None,
+            college_name=str(data["college_name"]) if data.get("college_name") else None,
+            session_id=session_id,
+            cc_code=str(data["cc_code"]) if data.get("cc_code") else None,
+            custom_college_name=str(data["custom_college_name"]) if data.get("custom_college_name") else None,
+            custom_cc_name=str(data["custom_cc_name"]) if data.get("custom_cc_name") else None,
+            static_qr_code=str(data["static_qr_code"]) if data.get("static_qr_code") else None,
+            qr_secret=str(data["qr_secret"]) if data.get("qr_secret") else None,
+            totp_secret=str(data["totp_secret"]) if data.get("totp_secret") else None,
+            is_active=bool(data.get("is_active", False)),
+        )
+        session_expires_epoch = float(data["session_expires_epoch"])
+    except Exception:
+        return None
+    if not user.is_active:
+        return None
+    return user, session_expires_epoch
 
 
 def _build_authenticated_user(row: dict[str, Any], session_id: str) -> AuthenticatedUser:
@@ -885,9 +941,32 @@ def authenticate_bearer_token(
             detail={"code": "SESSION_REVOKED", "message": "Session has been revoked"},
         )
 
-    use_active_cache = not is_serverless_runtime(settings)
-    lookup_gen = _next_cache_gen()
     now_epoch = time.time()
+    distributed_active = SESSION_STORE.is_active
+    lookup_user_epoch: Optional[int] = None
+    if distributed_active:
+        dist_cached = SESSION_STORE.get_cached_session(sid, user_id)
+        if dist_cached == "REVOKED":
+            _ACTIVE_SESSION_CACHE.delete(sid)
+            _REVOKED_SESSION_CACHE.set(sid, True, ttl_seconds=_REVOKED_CACHE_TTL_SECONDS)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "SESSION_REVOKED", "message": "Session has been revoked"},
+            )
+        if isinstance(dist_cached, dict):
+            rebuilt = _deserialize_cached_session(dist_cached, sid)
+            if rebuilt is not None:
+                dist_user, dist_expires_epoch = rebuilt
+                if dist_expires_epoch > now_epoch and dist_user.id == user_id and dist_user.role == role:
+                    if request is not None:
+                        request.state.current_user = dist_user
+                    return dist_user
+        distributed_active = SESSION_STORE.is_active
+        if distributed_active:
+            lookup_user_epoch = SESSION_STORE.get_user_epoch(user_id)
+
+    use_active_cache = (not distributed_active) and (not is_serverless_runtime(settings))
+    lookup_gen = _next_cache_gen()
     if use_active_cache:
         cached: Optional[_CachedSessionEntry] = _ACTIVE_SESSION_CACHE.get(sid)
         invalidated_gen = _USER_INVALIDATED_AT_CACHE.get(str(user_id))
@@ -957,8 +1036,18 @@ def authenticate_bearer_token(
         )
 
     auth_user = _build_authenticated_user(row, sid)
-    if use_active_cache:
-        remaining_s = max(0.0, expires_dt.timestamp() - now_epoch)
+    remaining_s = max(0.0, expires_dt.timestamp() - now_epoch)
+    if distributed_active and SESSION_STORE.is_active:
+        dist_ttl_s = int(min(30.0, remaining_s))
+        if dist_ttl_s > 0:
+            SESSION_STORE.cache_session(
+                sid,
+                user_id,
+                _serialize_cached_session(auth_user, expires_dt.timestamp()),
+                ttl_seconds=dist_ttl_s,
+                user_epoch=lookup_user_epoch,
+            )
+    elif use_active_cache:
         ttl_s = min(_SESSION_CACHE_TTL_SECONDS, remaining_s)
         if ttl_s > 0:
             _ACTIVE_SESSION_CACHE.set(
@@ -1030,13 +1119,22 @@ require_admin = require_roles("admin")
 # ---------------------------------------------------------------------------
 def get_audit_mode_state(db_or_conn: Union[Database, DBConnection]) -> dict[str, bool]:
     """Read `audit_mode` flags from `system_state`, defaulting to disabled."""
+    use_store = not isinstance(db_or_conn, DBConnection) and SESSION_STORE.is_active
+    if use_store:
+        cached_state = SESSION_STORE.get_audit_mode()
+        if cached_state is not None:
+            return cached_state
+
     with _with_conn(db_or_conn) as conn:
         row = conn.fetchone(
             "SELECT value_json FROM system_state WHERE key = ?",
             ("audit_mode",),
         )
     if row is None:
-        return {"enabled": False, "read_only_freeze": False}
+        state = {"enabled": False, "read_only_freeze": False}
+        if use_store:
+            SESSION_STORE.set_audit_mode(None, state)
+        return state
 
     raw = row.get("value_json")
     parsed: dict[str, Any]
@@ -1051,10 +1149,13 @@ def get_audit_mode_state(db_or_conn: Union[Database, DBConnection]) -> dict[str,
     else:
         parsed = {}
 
-    return {
+    state = {
         "enabled": bool(parsed.get("enabled", False)),
         "read_only_freeze": bool(parsed.get("read_only_freeze", False)),
     }
+    if use_store:
+        SESSION_STORE.set_audit_mode(None, state)
+    return state
 
 
 def enforce_not_audit_frozen(
