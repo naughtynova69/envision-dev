@@ -195,6 +195,7 @@ class Settings:
 
     # Optional Root Admin Bootstrap Password (never printed/logged)
     admin_password: str = field(default="", repr=False)
+    password_pepper: str = field(default="", repr=False)
 
     # HTTP Security, Proxy & Rate Limiting
     cors_origins: tuple[str, ...] = ()
@@ -275,6 +276,13 @@ class Settings:
                 )
         elif not qr_secret_clean or qr_secret_clean == "envision-dev-secret-change-in-production":
             object.__setattr__(self, "qr_hmac_secret", _EPHEMERAL_DEV_QR_SECRET)
+
+        pepper_clean = (self.password_pepper or "").strip()
+        if pepper_clean and _is_weak_secret(pepper_clean):
+            raise ValueError(
+                "PASSWORD_PEPPER must be a strong non-default secret (>= 32 chars) when set"
+            )
+        object.__setattr__(self, "password_pepper", pepper_clean)
 
         # Normalize Neon PostgreSQL sslmode if missing on neon.tech URLs
         db_url = (self.database_url or "").strip()
@@ -434,6 +442,7 @@ def get_settings(env_file: Any = _UNSET) -> Settings:
         smtp_pool_json=_get("SMTP_POOL_JSON", "[]") or "[]",
         admin_totp_issuer=_get("ADMIN_TOTP_ISSUER", "EnvisionQR") or "EnvisionQR",
         admin_password=_get("ENVISION_ADMIN_PASSWORD", ""),
+        password_pepper=_get("PASSWORD_PEPPER", ""),
         cors_origins=_parse_string_tuple(_get("CORS_ORIGINS", "")),
         trusted_proxies=_parse_string_tuple(_get("TRUSTED_PROXIES", "")),
         max_json_body_bytes=_parse_int(_get("MAX_JSON_BODY_BYTES"), 16384, "MAX_JSON_BODY_BYTES"),

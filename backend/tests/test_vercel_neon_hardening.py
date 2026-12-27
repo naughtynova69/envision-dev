@@ -30,6 +30,8 @@ from backend.app.security import (
     create_session,
     hash_password,
     rotate_refresh_session,
+    verify_and_upgrade_user_password,
+    verify_password,
 )
 from backend.app.services.live_graph import LIVE_GRAPH_CACHE_KEY, LiveGraphAggregator
 from backend.app.services.reset_service import (
@@ -562,3 +564,100 @@ def test_rate_limiter_swallows_errors_and_reads_redis_fallback(
 
     monkeypatch.setenv("RATE_LIMIT_STORAGE_URI", "memory://explicit")
     assert _storage_uri() == "memory://explicit"
+
+
+def test_password_pepper_validation_in_settings() -> None:
+    """Settings allows empty PASSWORD_PEPPER, rejects weak/short values, and accepts >=32 char secrets."""
+    empty_cfg = Settings(
+        environment="test",
+        jwt_secret="j" * 48,
+        qr_hmac_secret="q" * 48,
+        password_pepper="",
+    )
+    assert empty_cfg.password_pepper == ""
+
+    with pytest.raises(ValueError, match="PASSWORD_PEPPER"):
+        Settings(
+            environment="test",
+            jwt_secret="j" * 48,
+            qr_hmac_secret="q" * 48,
+            password_pepper="short-pepper",
+        )
+
+    with pytest.raises(ValueError, match="PASSWORD_PEPPER"):
+        Settings(
+            environment="test",
+            jwt_secret="j" * 48,
+            qr_hmac_secret="q" * 48,
+            password_pepper="change-me",
+        )
+
+    strong_pepper = "p" * 48
+    strong_cfg = Settings(
+        environment="test",
+        jwt_secret="j" * 48,
+        qr_hmac_secret="q" * 48,
+        password_pepper=f"  {strong_pepper}  ",
+    )
+    assert strong_cfg.password_pepper == strong_pepper
+
+
+def test_ultra_fast_peppered_argon2id_hash_verify_and_wrong_pepper_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Peppered hashes use pep1:$argon2id$ (m=4096,t=1,p=1) and reject wrong password, wrong pepper, or unset pepper."""
+    pepper = "a" * 48
+    wrong_pepper = "b" * 48
+    monkeypatch.setenv("PASSWORD_PEPPER", pepper)
+
+    hashed = hash_password("CampusPass!2026")
+    assert hashed.startswith("pep1:$argon2id$")
+    assert "m=4096,t=1,p=1" in hashed
+
+    assert verify_password("CampusPass!2026", hashed) is True
+    assert verify_password("WrongPass!2026", hashed) is False
+    assert verify_password("CampusPass!2026", hashed, pepper=wrong_pepper) is False
+
+    monkeypatch.delenv("PASSWORD_PEPPER", raising=False)
+    assert verify_password("CampusPass!2026", hashed) is False
+
+
+def test_legacy_argon2_hash_transparently_upgrades_to_pep1_on_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Logging in with a legacy unpeppered Argon2id hash upgrades users.password_hash to pep1:$argon2id$."""
+    monkeypatch.delenv("PASSWORD_PEPPER", raising=False)
+    db_path = tmp_path / "pepper_upgrade.db"
+    db = Database(f"sqlite:///{db_path.as_posix()}")
+    db.init_schema()
+    try:
+        legacy_hash = hash_password("LegacyPass123!")
+        assert legacy_hash.startswith("$argon2id$")
+
+        with db.transaction() as conn:
+            col_id = conn.insert_and_get_id(
+                "INSERT INTO colleges (name, code, cc_code) VALUES (?, ?, ?)",
+                ("Pepper College", "PEP", "PEP-01"),
+            )
+            uid = conn.insert_and_get_id(
+                """
+                INSERT INTO users (email, password_hash, full_name, role, college_id, is_active)
+                VALUES (?, ?, ?, 'student', ?, 1)
+                """,
+                ("legacy@pepper.edu", legacy_hash, "Legacy User", col_id),
+            )
+
+        pepper = "s" * 48
+        monkeypatch.setenv("PASSWORD_PEPPER", pepper)
+
+        assert verify_and_upgrade_user_password(db, uid, "LegacyPass123!", legacy_hash) is True
+        with db.connection() as conn:
+            row = conn.fetchone("SELECT password_hash FROM users WHERE id = ?", (uid,))
+        assert row is not None
+        upgraded_hash = str(row["password_hash"])
+        assert upgraded_hash.startswith("pep1:$argon2id$")
+        assert "m=4096,t=1,p=1" in upgraded_hash
+        assert verify_password("LegacyPass123!", upgraded_hash) is True
+        assert verify_and_upgrade_user_password(db, uid, "LegacyPass123!", upgraded_hash) is True
+    finally:
+        db.close()

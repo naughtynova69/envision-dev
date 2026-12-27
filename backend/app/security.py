@@ -32,6 +32,8 @@ logger = logging.getLogger("envision.security")
 
 # Explicit Argon2id password hasher (supports rehash checks on login)
 _ph = PasswordHasher(type=Type.ID)
+_PEPPER_PREFIX = "pep1:"
+_fast_peppered_ph = PasswordHasher(time_cost=1, memory_cost=4096, parallelism=1, type=Type.ID)
 _bearer = HTTPBearer(auto_error=False)
 
 # Bounded LRU+TTL session caches (max_entries=5000, ttl=5s for active lookups)
@@ -200,28 +202,68 @@ def validate_college_email(
 # ---------------------------------------------------------------------------
 # Argon2id Password Hashing & Login Rehash Upgrade
 # ---------------------------------------------------------------------------
-def hash_password(password: str) -> str:
-    """Hash a plaintext password with Argon2id."""
+def _resolve_password_pepper(pepper: Optional[str] = None) -> str:
+    if pepper is not None:
+        return pepper.strip()
+    env_pepper = os.getenv("PASSWORD_PEPPER", "").strip()
+    if env_pepper:
+        return env_pepper
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            return (get_settings().password_pepper or "").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def _apply_pepper(password: str, pepper: str) -> str:
+    return hmac.new(pepper.encode("utf-8"), password.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def hash_password(password: str, *, pepper: Optional[str] = None) -> str:
+    """Hash a plaintext password with Argon2id (fast 4 MiB peppered mode when configured)."""
     if not isinstance(password, str) or not password:
         raise ValueError("Password must be a non-empty string")
+    active_pepper = _resolve_password_pepper(pepper)
+    if active_pepper:
+        return f"{_PEPPER_PREFIX}{_fast_peppered_ph.hash(_apply_pepper(password, active_pepper))}"
     return _ph.hash(password)
 
 
-def check_needs_rehash(password_hash: str) -> bool:
-    """Return True if an Argon2 hash uses outdated parameters and should be rehashed."""
-    if not isinstance(password_hash, str) or not password_hash.startswith("$argon2"):
+def check_needs_rehash(password_hash: str, *, pepper: Optional[str] = None) -> bool:
+    """Return True if an Argon2 hash uses outdated parameters or should upgrade to peppered mode."""
+    if not isinstance(password_hash, str):
         return False
-    try:
-        return bool(_ph.check_needs_rehash(password_hash))
-    except InvalidHashError:
-        return False
+    active_pepper = _resolve_password_pepper(pepper)
+    if password_hash.startswith(_PEPPER_PREFIX):
+        if not active_pepper:
+            return False
+        raw = password_hash[len(_PEPPER_PREFIX) :]
+        try:
+            return bool(_fast_peppered_ph.check_needs_rehash(raw))
+        except InvalidHashError:
+            return False
+    if password_hash.startswith("$argon2"):
+        if active_pepper:
+            return True
+        try:
+            return bool(_ph.check_needs_rehash(password_hash))
+        except InvalidHashError:
+            return False
+    return False
 
 
-def verify_password(password: str, password_hash: str) -> bool:
+def verify_password(password: str, password_hash: str, *, pepper: Optional[str] = None) -> bool:
     """Verify plaintext password against Argon2id hash with safe corrupt-hash handling."""
     if not isinstance(password, str) or not password or not isinstance(password_hash, str) or not password_hash:
         return False
     try:
+        if password_hash.startswith(_PEPPER_PREFIX):
+            active_pepper = _resolve_password_pepper(pepper)
+            if not active_pepper:
+                return False
+            raw = password_hash[len(_PEPPER_PREFIX) :]
+            return bool(_fast_peppered_ph.verify(raw, _apply_pepper(password, active_pepper)))
         return bool(_ph.verify(password_hash, password))
     except VerifyMismatchError:
         return False
@@ -241,12 +283,17 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def verify_password_and_rehash(password: str, password_hash: str) -> tuple[bool, Optional[str]]:
+def verify_password_and_rehash(
+    password: str,
+    password_hash: str,
+    *,
+    pepper: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
     """Verify password and return `(True, new_hash)` when `check_needs_rehash` triggers."""
-    if not verify_password(password, password_hash):
+    if not verify_password(password, password_hash, pepper=pepper):
         return False, None
-    if check_needs_rehash(password_hash):
-        return True, hash_password(password)
+    if check_needs_rehash(password_hash, pepper=pepper):
+        return True, hash_password(password, pepper=pepper)
     return True, None
 
 
@@ -255,9 +302,11 @@ def verify_and_upgrade_user_password(
     user_id: int,
     password: str,
     password_hash: str,
+    *,
+    pepper: Optional[str] = None,
 ) -> bool:
     """Verify password and transparently upgrade `users.password_hash` if rehash is needed."""
-    ok, new_hash = verify_password_and_rehash(password, password_hash)
+    ok, new_hash = verify_password_and_rehash(password, password_hash, pepper=pepper)
     if not ok:
         return False
     if new_hash is not None:
