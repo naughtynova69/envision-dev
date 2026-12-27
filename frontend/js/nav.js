@@ -22,6 +22,7 @@ const NAV_ITEMS = [
     roles: ["admin", "volunteer", "student"],
     icon: SVG_ICONS.home,
     tag: "LIVE GRAPH",
+    cursor: "LIVE",
     danger: false,
   },
   {
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
     roles: ["student"],
     icon: SVG_ICONS.student,
     tag: "QR PASS",
+    cursor: "PASS",
     danger: false,
   },
   {
@@ -40,6 +42,7 @@ const NAV_ITEMS = [
     roles: ["volunteer"],
     icon: SVG_ICONS.volunteer,
     tag: "SCANNER",
+    cursor: "SCAN",
     danger: false,
   },
   {
@@ -49,6 +52,7 @@ const NAV_ITEMS = [
     roles: ["admin"],
     icon: SVG_ICONS.admin,
     tag: "CONTROL",
+    cursor: "ADMIN",
     danger: false,
   },
   {
@@ -58,11 +62,27 @@ const NAV_ITEMS = [
     roles: ["admin"],
     icon: SVG_ICONS.reset,
     tag: "RECOVERY",
+    cursor: "RESET",
     danger: true,
   },
 ];
 
 let toastRegionEl = null;
+
+function refreshFxInteractions() {
+  try {
+    if (
+      typeof window !== "undefined" &&
+      window.__ENVISION_FX__ &&
+      window.__ENVISION_FX__.interactions &&
+      typeof window.__ENVISION_FX__.interactions.refresh === "function"
+    ) {
+      window.__ENVISION_FX__.interactions.refresh();
+    }
+  } catch (_) {
+    // Keep shell navigation resilient if motion layer is unavailable
+  }
+}
 
 export function showToast(message, variant = "info", durationMs = 4200) {
   if (!toastRegionEl) {
@@ -87,7 +107,7 @@ export function showToast(message, variant = "info", durationMs = 4200) {
   toast.className = cls;
   toast.innerHTML = `
     <span>${escapeHtml(message)}</span>
-    <button type="button" class="btn btn-secondary btn-sm" aria-label="Dismiss notification">Close</button>
+    <button type="button" class="btn btn-secondary btn-sm" data-cursor="CLOSE" aria-label="Dismiss notification">Close</button>
   `;
   const dismissBtn = toast.querySelector("button");
   const removeToast = () => {
@@ -121,19 +141,21 @@ export function initAppShell({
     document.body.prepend(skip);
   }
 
-  // 2. Render Topbar + Audit Freeze Banner + Left Drawer
+  // 2. Render Liquid-Glass Topbar + Audit Freeze Banner + Left Drawer
   const topbarHost = document.getElementById("app-topbar") || document.querySelector("header.topbar");
   if (!topbarHost) {
     throw new Error("App shell requires #app-topbar or <header class=\"topbar\">");
   }
 
-  topbarHost.className = "topbar";
+  topbarHost.className = "topbar glass-topbar";
   topbarHost.innerHTML = `
     <div class="brand">
       <button
         id="brand-drawer-trigger"
         class="brand-trigger"
         type="button"
+        data-magnetic
+        data-cursor="MENU"
         aria-expanded="false"
         aria-controls="app-nav-drawer"
         aria-label="Open navigation menu"
@@ -146,23 +168,23 @@ export function initAppShell({
     <div class="topbar-actions">
       ${
         isAdmin
-          ? `<button id="audit-mode-toggle" class="audit-pill" type="button" aria-pressed="false" title="Toggle system Audit Mode & read-only freeze">
+          ? `<button id="audit-mode-toggle" class="audit-pill" type="button" data-magnetic data-cursor="AUDIT" aria-pressed="false" title="Toggle system Audit Mode & read-only freeze">
               <span class="audit-pill-dot" aria-hidden="true"></span>
               <span id="audit-mode-label">• AUDIT MODE: CHECKING</span>
             </button>`
-          : `<span id="audit-mode-toggle" class="audit-pill" role="status" aria-live="polite">
+          : `<span id="audit-mode-toggle" class="audit-pill" data-cursor="STATUS" role="status" aria-live="polite">
               <span class="audit-pill-dot" aria-hidden="true"></span>
               <span id="audit-mode-label">• AUDIT MODE: CHECKING</span>
             </span>`
       }
       ${
         showRefresh
-          ? `<button id="nav-refresh-btn" class="btn btn-secondary btn-sm" type="button">
+          ? `<button id="nav-refresh-btn" class="btn btn-secondary btn-sm" type="button" data-magnetic data-cursor="SYNC">
               ${SVG_ICONS.refresh}<span>Refresh</span>
             </button>`
           : ""
       }
-      <button id="nav-logout-btn" class="btn btn-secondary btn-sm" type="button">
+      <button id="nav-logout-btn" class="btn btn-secondary btn-sm" type="button" data-magnetic data-cursor="EXIT">
         ${SVG_ICONS.signOut}<span>Sign Out</span>
       </button>
     </div>
@@ -182,7 +204,7 @@ export function initAppShell({
   if (!drawerBackdrop) {
     drawerBackdrop = document.createElement("div");
     drawerBackdrop.id = "app-nav-backdrop";
-    drawerBackdrop.className = "nav-drawer-backdrop";
+    drawerBackdrop.className = "nav-drawer-backdrop nav-drawer-backdrop-glass";
     drawerBackdrop.setAttribute("aria-hidden", "true");
     document.body.appendChild(drawerBackdrop);
   }
@@ -191,9 +213,10 @@ export function initAppShell({
   if (!drawerEl) {
     drawerEl = document.createElement("aside");
     drawerEl.id = "app-nav-drawer";
-    drawerEl.className = "nav-drawer";
+    drawerEl.className = "nav-drawer nav-drawer-glass";
     drawerEl.setAttribute("aria-label", "Primary navigation");
     drawerEl.setAttribute("aria-hidden", "true");
+    drawerEl.setAttribute("data-lenis-prevent", "");
     if ("inert" in drawerEl) {
       drawerEl.inert = true;
     }
@@ -205,16 +228,16 @@ export function initAppShell({
   const normalizedActive = rawActive.startsWith("/") ? rawActive.replace(/\/+$/, "") || "/" : `/${rawActive}`;
 
   drawerEl.innerHTML = `
-    <div class="nav-drawer-header">
+    <div class="nav-drawer-header nav-drawer-header-glass">
       <div class="brand">
         <span class="brand-badge">ENVISION</span>
         <span class="brand-subtitle">NAVIGATION</span>
       </div>
-      <button id="nav-drawer-close" class="nav-drawer-close" type="button" aria-label="Close navigation menu">
+      <button id="nav-drawer-close" class="nav-drawer-close" type="button" data-magnetic data-cursor="CLOSE" aria-label="Close navigation menu">
         ${SVG_ICONS.close}
       </button>
     </div>
-    <div class="nav-drawer-user">
+    <div class="nav-drawer-user nav-drawer-user-glass">
       <div class="nav-drawer-user-name">${escapeHtml(user.full_name || "User")}</div>
       <div class="nav-drawer-user-meta">
         <span class="pill ${role === "admin" ? "pill-winner" : "pill-participated"}">${escapeHtml(role || "user")}</span>
@@ -228,6 +251,7 @@ export function initAppShell({
           const isCurrent = normalizedActive === item.href || rawActive === item.id;
           const classes = [
             "nav-link",
+            "nav-link-glass",
             isCurrent ? "is-active" : "",
             item.danger ? "nav-link-danger" : "",
           ]
@@ -238,6 +262,7 @@ export function initAppShell({
               <a
                 href="${item.href}"
                 class="${classes}"
+                data-cursor="${escapeHtml(item.cursor || "OPEN")}"
                 ${isCurrent ? 'aria-current="page"' : ""}
               >
                 <span class="nav-link-main">${item.icon}<span>${escapeHtml(item.label)}</span></span>
@@ -248,8 +273,8 @@ export function initAppShell({
         })
         .join("")}
     </ul>
-    <div class="nav-drawer-footer">
-      <button id="drawer-logout-btn" class="btn btn-danger btn-block" type="button">
+    <div class="nav-drawer-footer nav-drawer-footer-glass">
+      <button id="drawer-logout-btn" class="btn btn-danger btn-block" type="button" data-magnetic data-cursor="EXIT">
         ${SVG_ICONS.signOut}<span>Sign Out</span>
       </button>
     </div>
@@ -446,6 +471,9 @@ export function initAppShell({
       }
     });
   }
+
+  // Bind micro-interactions on dynamically mounted topbar/drawer controls
+  refreshFxInteractions();
 
   // Initial sync
   refreshAuditMode();
