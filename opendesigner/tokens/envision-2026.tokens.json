@@ -1,0 +1,214 @@
+{
+  "$schema": "https://tr.designtokens.org/format/",
+  "meta": {
+    "name": "Envision 2026 — OpenDesigner Design System",
+    "version": "2.0.0",
+    "source": "opendesigner",
+    "cssOutput": "frontend/css/tokens.css",
+    "aesthetic": "Obsidian Neo-Brutalism x Refractive Liquid Glassmorphism",
+    "colorScheme": "dark",
+    "target": "Envision 2026 College-vs-College QR Event Platform"
+  },
+  "color": {
+    "base": {
+      "void": { "$value": "#020203", "$type": "color", "$description": "Deepest backdrop cavity beneath obsidian canvas." },
+      "obsidian": { "$value": "#050507", "$type": "color", "$description": "Primary full-bleed viewport background (--bg-obsidian)." },
+      "surface1": { "$value": "#0B0B10", "$type": "color", "$description": "Elevated solid container surface (--surface-1)." },
+      "surface2": { "$value": "#12121A", "$type": "color", "$description": "Nested card, input, and tile surface (--surface-2)." },
+      "surface3": { "$value": "#1A1A26", "$type": "color", "$description": "Hover/active control elevation surface (--surface-3)." }
+    },
+    "glass": {
+      "bg": { "$value": "rgba(18, 18, 28, 0.58)", "$type": "color", "$description": "Default refractive liquid-glass fill (--glass-bg)." },
+      "bgStrong": { "$value": "rgba(11, 11, 16, 0.78)", "$type": "color", "$description": "High-contrast glass fill for modals, drawers, and topbar." },
+      "bgSubtle": { "$value": "rgba(18, 18, 28, 0.36)", "$type": "color", "$description": "Low-opacity glass veil for secondary bento modules." },
+      "border": { "$value": "rgba(255, 255, 255, 0.12)", "$type": "color", "$description": "Default translucent glass perimeter (--glass-border)." },
+      "specular": { "$value": "rgba(255, 255, 255, 0.24)", "$type": "color", "$description": "Crisp top-edge specular refraction highlight." },
+      "specularSoft": { "$value": "rgba(255, 255, 255, 0.08)", "$type": "color", "$description": "Secondary inner refraction rim." }
+    },
+    "accent": {
+      "lime": { "$value": "#CCFF00", "$type": "color", "$description": "Primary acid-lime action, focus, and leader accent (--accent-lime)." },
+      "limeDim": { "$value": "rgba(204, 255, 0, 0.14)", "$type": "color" },
+      "limeGlow": { "$value": "rgba(204, 255, 0, 0.35)", "$type": "color" },
+      "limeInk": { "$value": "#050507", "$type": "color", "$description": "Obsidian ink paired on acid-lime fills (17.33:1 contrast)." },
+      "violet": { "$value": "#7C3AED", "$type": "color", "$description": "Hyper-violet secondary electric accent (--accent-violet)." },
+      "violetDim": { "$value": "rgba(124, 58, 237, 0.16)", "$type": "color" },
+      "violetGlow": { "$value": "rgba(124, 58, 237, 0.40)", "$type": "color" },
+      "cyan": { "$value": "#00F0FF", "$type": "color", "$description": "Cyber-cyan contender, scanner, and telemetry accent (--accent-cyan)." },
+      "cyanDim": { "$value": "rgba(0, 240, 255, 0.14)", "$type": "color" },
+      "cyanGlow": { "$value": "rgba(0, 240, 255, 0.36)", "$type": "color" }
+    },
+    "semantic": {
+      "danger": { "$value": "#FF3366", "$type": "color", "$description": "Destructive actions, errors, and /reset terminal (--danger)." },
+      "dangerDim": { "$value": "rgba(255, 51, 102, 0.16)", "$type": "color" },
+      "dangerGlow": { "$value": "rgba(255, 51, 102, 0.35)", "$type": "color" },
+      "warning": { "$value": "#FFB800", "$type": "color", "$description": "Audit freeze, ties, and caution notices (--warning)." },
+      "warningDim": { "$value": "rgba(255, 184, 0, 0.16)", "$type": "color" },
+      "warningGlow": { "$value": "rgba(255, 184, 0, 0.32)", "$type": "color" },
+      "success": { "$value": "#CCFF00", "$type": "color", "$description": "Verified scan and success confirmations (--success)." },
+      "successDim": { "$value": "rgba(204, 255, 0, 0.14)", "$type": "color" }
+    },
+    "text": {
+      "primary": { "$value": "#F4F4F8", "$type": "color", "$description": "High-contrast off-white foreground ink (--text-primary)." },
+      "secondary": { "$value": "#9CA3AF", "$type": "color", "$description": "Muted slate metadata and descriptions (--text-secondary)." },
+      "muted": { "$value": "#6B7280", "$type": "color", "$description": "Low-emphasis captions and disabled states." },
+      "inverse": { "$value": "#050507", "$type": "color", "$description": "Dark ink used over lime, cyan, and warning fills." }
+    },
+    "aura": {
+      "violet": { "$value": "rgba(124, 58, 237, 0.20)", "$type": "color" },
+      "cyan": { "$value": "rgba(0, 240, 255, 0.12)", "$type": "color" },
+      "lime": { "$value": "rgba(204, 255, 0, 0.09)", "$type": "color" },
+      "gridLine": { "$value": "rgba(255, 255, 255, 0.035)", "$type": "color" }
+    },
+    "legacyAliases": {
+      "primary": { "$value": "{color.accent.lime}", "$type": "color", "$description": "Maps --primary to var(--accent-lime)." },
+      "background": { "$value": "{color.base.obsidian}", "$type": "color", "$description": "Maps --background to var(--bg-obsidian)." },
+      "bg": { "$value": "{color.base.obsidian}", "$type": "color", "$description": "Maps --bg to var(--bg-obsidian)." },
+      "surface": { "$value": "{color.base.surface1}", "$type": "color", "$description": "Maps --surface to var(--surface-1)." },
+      "surfaceSecondary": { "$value": "{color.base.surface2}", "$type": "color", "$description": "Maps --surface-secondary to var(--surface-2)." },
+      "surfaceElevated": { "$value": "{color.base.surface2}", "$type": "color", "$description": "Maps --surface-elevated to var(--surface-2)." },
+      "border": { "$value": "rgba(255, 255, 255, 0.14)", "$type": "color", "$description": "Legacy --border hairline." }
+    }
+  },
+  "blur": {
+    "glass": { "$value": "20px", "$type": "dimension", "$description": "Standard backdrop blur for topbar and glass cards (--glass-blur)." },
+    "glassHeavy": { "$value": "32px", "$type": "dimension", "$description": "Heavy backdrop blur for modals and navigation drawer." }
+  },
+  "border": {
+    "width": {
+      "razor": { "$value": "1px", "$type": "dimension" },
+      "brutal": { "$value": "2px", "$type": "dimension" }
+    },
+    "subtle": { "$value": "1px solid rgba(255, 255, 255, 0.08)", "$type": "border" },
+    "hard": { "$value": "1px solid rgba(255, 255, 255, 0.16)", "$type": "border", "$description": "Neo-brutalist razor hairline (--border-hard)." },
+    "lime": { "$value": "1px solid rgba(204, 255, 0, 0.55)", "$type": "border" },
+    "violet": { "$value": "1px solid rgba(124, 58, 237, 0.55)", "$type": "border" },
+    "cyan": { "$value": "1px solid rgba(0, 240, 255, 0.55)", "$type": "border" },
+    "danger": { "$value": "1px solid rgba(255, 51, 102, 0.55)", "$type": "border" },
+    "warning": { "$value": "1px solid rgba(255, 184, 0, 0.55)", "$type": "border" }
+  },
+  "typography": {
+    "fontFamily": {
+      "display": { "$value": "\"Syne\", \"Space Grotesk\", sans-serif", "$type": "fontFamily" },
+      "sans": { "$value": "\"Space Grotesk\", system-ui, sans-serif", "$type": "fontFamily" },
+      "mono": { "$value": "\"JetBrains Mono\", monospace", "$type": "fontFamily" }
+    },
+    "fontSize": {
+      "hero": { "$value": "clamp(3.4rem, 11vw, 9.5rem)", "$type": "dimension", "$description": "Kinetic hero headline scale (--text-hero)." },
+      "display": { "$value": "clamp(2.2rem, 5.2vw, 4.5rem)", "$type": "dimension" },
+      "h1": { "$value": "clamp(1.75rem, 3.2vw, 2.75rem)", "$type": "dimension" },
+      "h2": { "$value": "clamp(1.35rem, 2.2vw, 1.9rem)", "$type": "dimension" },
+      "h3": { "$value": "clamp(1.05rem, 1.5vw, 1.3rem)", "$type": "dimension" },
+      "lg": { "$value": "1.125rem", "$type": "dimension" },
+      "base": { "$value": "1rem", "$type": "dimension" },
+      "sm": { "$value": "0.875rem", "$type": "dimension" },
+      "xs": { "$value": "0.75rem", "$type": "dimension" },
+      "2xs": { "$value": "0.6875rem", "$type": "dimension" }
+    },
+    "lineHeight": {
+      "hero": { "$value": "0.9", "$type": "number" },
+      "tight": { "$value": "1.1", "$type": "number" },
+      "snug": { "$value": "1.25", "$type": "number" },
+      "normal": { "$value": "1.5", "$type": "number" },
+      "relaxed": { "$value": "1.65", "$type": "number" }
+    },
+    "letterSpacing": {
+      "tightest": { "$value": "-0.04em", "$type": "dimension" },
+      "tight": { "$value": "-0.02em", "$type": "dimension" },
+      "normal": { "$value": "0em", "$type": "dimension" },
+      "wide": { "$value": "0.06em", "$type": "dimension" },
+      "wider": { "$value": "0.12em", "$type": "dimension" },
+      "widest": { "$value": "0.18em", "$type": "dimension" }
+    },
+    "fontWeight": {
+      "regular": { "$value": 400, "$type": "fontWeight" },
+      "medium": { "$value": 500, "$type": "fontWeight" },
+      "semibold": { "$value": 600, "$type": "fontWeight" },
+      "bold": { "$value": 700, "$type": "fontWeight" },
+      "extrabold": { "$value": 800, "$type": "fontWeight" }
+    }
+  },
+  "spacing": {
+    "0": { "$value": "0", "$type": "dimension" },
+    "1": { "$value": "0.25rem", "$type": "dimension" },
+    "2": { "$value": "0.5rem", "$type": "dimension" },
+    "3": { "$value": "0.75rem", "$type": "dimension" },
+    "4": { "$value": "1rem", "$type": "dimension" },
+    "5": { "$value": "1.25rem", "$type": "dimension" },
+    "6": { "$value": "1.5rem", "$type": "dimension" },
+    "8": { "$value": "2rem", "$type": "dimension" },
+    "10": { "$value": "2.5rem", "$type": "dimension" },
+    "12": { "$value": "3rem", "$type": "dimension" },
+    "16": { "$value": "4rem", "$type": "dimension" },
+    "20": { "$value": "5rem", "$type": "dimension" },
+    "24": { "$value": "6rem", "$type": "dimension" }
+  },
+  "layout": {
+    "containerMax": { "$value": "1380px", "$type": "dimension" },
+    "containerGutter": { "$value": "clamp(1rem, 3vw, 2.5rem)", "$type": "dimension" },
+    "topbarHeight": { "$value": "68px", "$type": "dimension" },
+    "tapMin": { "$value": "44px", "$type": "dimension", "$description": "Minimum interactive touch target size." },
+    "bentoColumns": { "$value": 12, "$type": "number" }
+  },
+  "radius": {
+    "none": { "$value": "0px", "$type": "dimension" },
+    "xs": { "$value": "2px", "$type": "dimension" },
+    "sm": { "$value": "4px", "$type": "dimension" },
+    "md": { "$value": "8px", "$type": "dimension" },
+    "lg": { "$value": "12px", "$type": "dimension" },
+    "xl": { "$value": "18px", "$type": "dimension" },
+    "2xl": { "$value": "24px", "$type": "dimension" },
+    "pill": { "$value": "9999px", "$type": "dimension" }
+  },
+  "shadow": {
+    "card": { "$value": "0 12px 32px rgba(0, 0, 0, 0.48)", "$type": "shadow" },
+    "elevated": { "$value": "0 24px 64px rgba(0, 0, 0, 0.68)", "$type": "shadow" },
+    "glass": { "$value": "0 20px 50px rgba(0, 0, 0, 0.55), inset 0 1px 0 0 rgba(255, 255, 255, 0.22), inset 0 -1px 0 0 rgba(255, 255, 255, 0.04)", "$type": "shadow" },
+    "brutalSm": { "$value": "3px 3px 0 rgba(204, 255, 0, 0.85)", "$type": "shadow" },
+    "brutalMd": { "$value": "5px 5px 0 rgba(204, 255, 0, 0.85)", "$type": "shadow" },
+    "brutalViolet": { "$value": "4px 4px 0 rgba(124, 58, 237, 0.85)", "$type": "shadow" },
+    "brutalCyan": { "$value": "4px 4px 0 rgba(0, 240, 255, 0.85)", "$type": "shadow" },
+    "glowLime": { "$value": "0 0 24px rgba(204, 255, 0, 0.32), 0 0 64px rgba(204, 255, 0, 0.14)", "$type": "shadow" },
+    "glowViolet": { "$value": "0 0 28px rgba(124, 58, 237, 0.38), 0 0 72px rgba(124, 58, 237, 0.16)", "$type": "shadow" },
+    "glowCyan": { "$value": "0 0 24px rgba(0, 240, 255, 0.34), 0 0 60px rgba(0, 240, 255, 0.14)", "$type": "shadow" },
+    "glowDanger": { "$value": "0 0 24px rgba(255, 51, 102, 0.34)", "$type": "shadow" }
+  },
+  "zIndex": {
+    "canvas": { "$value": 0, "$type": "number" },
+    "content": { "$value": 10, "$type": "number" },
+    "topbar": { "$value": 40, "$type": "number" },
+    "backdrop": { "$value": 60, "$type": "number" },
+    "drawer": { "$value": 70, "$type": "number" },
+    "modal": { "$value": 100, "$type": "number" },
+    "toast": { "$value": 120, "$type": "number" },
+    "cursor": { "$value": 180, "$type": "number" },
+    "loader": { "$value": 200, "$type": "number" }
+  },
+  "motion": {
+    "easing": {
+      "expo": { "$value": "cubic-bezier(0.22, 1, 0.36, 1)", "$type": "cubicBezier" },
+      "expoIn": { "$value": "cubic-bezier(0.7, 0, 0.84, 0)", "$type": "cubicBezier" },
+      "expoInOut": { "$value": "cubic-bezier(0.87, 0, 0.13, 1)", "$type": "cubicBezier" },
+      "spring": { "$value": "cubic-bezier(0.16, 1, 0.3, 1)", "$type": "cubicBezier" },
+      "linear": { "$value": "linear", "$type": "cubicBezier" }
+    },
+    "duration": {
+      "instant": { "$value": "90ms", "$type": "duration" },
+      "fast": { "$value": "160ms", "$type": "duration" },
+      "base": { "$value": "240ms", "$type": "duration" },
+      "slow": { "$value": "420ms", "$type": "duration" },
+      "curtain": { "$value": "450ms", "$type": "duration" },
+      "ambient": { "$value": "900ms", "$type": "duration" }
+    },
+    "transition": {
+      "fast": { "$value": "160ms cubic-bezier(0.22, 1, 0.36, 1)", "$type": "transition" },
+      "base": { "$value": "240ms cubic-bezier(0.22, 1, 0.36, 1)", "$type": "transition" },
+      "slow": { "$value": "420ms cubic-bezier(0.22, 1, 0.36, 1)", "$type": "transition" },
+      "magnetic": { "$value": "280ms cubic-bezier(0.22, 1, 0.36, 1)", "$type": "transition" }
+    }
+  },
+  "breakpoints": {
+    "tablet": { "$value": "1024px", "$type": "dimension" },
+    "mobile": { "$value": "768px", "$type": "dimension" },
+    "compact": { "$value": "480px", "$type": "dimension" }
+  }
+}
