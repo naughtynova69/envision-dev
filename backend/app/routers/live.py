@@ -20,6 +20,7 @@ try:
 except ImportError:  # pragma: no cover - fallback when config helper is absent
     _config_is_serverless_runtime = None
 from ..db import Database
+from ..engine.telemetry_engine import matches_if_none_match
 from ..security import (
     AuthenticatedUser,
     authenticate_bearer_token,
@@ -132,8 +133,10 @@ async def get_graph_snapshot(
 ) -> Response:
     """Return cached pre-aggregated Live Graph snapshot for `/home` and `/admin`."""
     request_id = resolve_request_id(request)
-    payload_bytes = await live_graph.get_snapshot_json_bytes(request_id=request_id)
-    return Response(content=payload_bytes, media_type="application/json")
+    payload_bytes, etag = await live_graph.get_snapshot_json_bytes_and_etag(request_id=request_id)
+    if matches_if_none_match(request.headers.get("if-none-match"), etag):
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+    return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
 
 
 @_v2_router.get("/graph-stream")

@@ -15,6 +15,12 @@ from typing import Any, Optional
 import weakref
 
 from ..db import DBConnection, Database
+from ..engine.telemetry_engine import (
+    SingleFlightGroup,
+    build_optimized_live_graph_snapshot,
+    compute_etag,
+    dumps_json_bytes,
+)
 from ..schemas import (
     CollegeScoreItem,
     GameTurnoutItem,
@@ -118,152 +124,18 @@ def build_live_graph_snapshot(
     max_velocity_buckets: int = 60,
 ) -> LiveGraphSnapshotPayload:
     """Build a complete, consistent Live Graph snapshot using a single pooled DB connection."""
-    valid_lit = _true_literal(db)
-    false_lit = _false_literal(db)
-    bucket_mins = max(1, int(velocity_bucket_minutes))
-    max_buckets = max(1, int(max_velocity_buckets))
-
-    with db.connection() as conn:
-        kpi_row = conn.fetchone(
-            f"""
-            SELECT
-                (SELECT COUNT(*) FROM colleges) AS total_colleges,
-                (SELECT COUNT(*) FROM users WHERE role = 'student') AS total_students,
-                (SELECT COUNT(*) FROM games) AS total_games,
-                (SELECT COUNT(*) FROM participations WHERE is_valid = {valid_lit}) AS total_participations,
-                (SELECT COALESCE(SUM(points), 0) FROM participations WHERE is_valid = {valid_lit}) AS total_points
-            """
-        )
-
-        leaderboard_rows = conn.fetchall(
-            f"""
-            SELECT
-                c.id AS college_id,
-                c.name AS college_name,
-                c.code AS college_code,
-                c.cc_code AS cc_code,
-                COALESCE(SUM(CASE WHEN p.is_valid = {valid_lit} THEN p.points ELSE 0 END), 0) AS total_points,
-                COUNT(DISTINCT CASE WHEN p.is_valid = {valid_lit} THEN p.student_id END) AS total_participating_students,
-                COUNT(CASE WHEN p.is_valid = {valid_lit} THEN p.id END) AS total_game_participations
-            FROM colleges c
-            LEFT JOIN users u ON u.college_id = c.id AND u.role = 'student'
-            LEFT JOIN participations p ON p.student_id = u.id
-            GROUP BY c.id, c.name, c.code, c.cc_code
-            ORDER BY total_points DESC, total_game_participations DESC, c.name ASC
-            """
-        )
-
-        turnout_rows = conn.fetchall(
-            f"""
-            SELECT
-                g.id AS game_id,
-                g.name AS game_name,
-                COUNT(CASE WHEN p.is_valid = {valid_lit} THEN p.id END) AS total_count,
-                COUNT(CASE WHEN p.is_valid = {valid_lit} AND p.result = 'winner' THEN 1 END) AS winner_count,
-                COUNT(CASE WHEN p.is_valid = {valid_lit} AND p.result = 'participant' THEN 1 END) AS participant_count
-            FROM games g
-            LEFT JOIN participations p ON p.game_id = g.id
-            GROUP BY g.id, g.name
-            ORDER BY total_count DESC, g.name ASC
-            """
-        )
-
-        status_row = conn.fetchone(
-            f"""
-            SELECT
-                COUNT(CASE WHEN is_valid = {valid_lit} THEN 1 END) AS valid_count,
-                COUNT(CASE WHEN is_valid = {false_lit} THEN 1 END) AS reversed_count,
-                COUNT(CASE WHEN is_valid = {valid_lit} AND result = 'winner' THEN 1 END) AS winner_count,
-                COUNT(CASE WHEN is_valid = {valid_lit} AND result = 'participant' THEN 1 END) AS participant_count
-            FROM participations
-            """
-        )
-
-        velocity_rows = conn.fetchall(
-            f"""
-            SELECT created_at, points
-            FROM participations
-            WHERE is_valid = {valid_lit}
-            ORDER BY created_at ASC, id ASC
-            """
-        )
-
-    college_leaderboard: list[CollegeScoreItem] = []
-    prev_points: Optional[int] = None
-    current_rank = 0
-    for idx, row in enumerate(leaderboard_rows, start=1):
-        pts = int(row["total_points"])
-        if prev_points is None or pts != prev_points:
-            current_rank = idx
-            prev_points = pts
-        college_leaderboard.append(
-            CollegeScoreItem(
-                college_id=int(row["college_id"]),
-                college_name=str(row["college_name"]),
-                college_code=str(row["college_code"]),
-                cc_code=str(row["cc_code"]) if row.get("cc_code") else None,
-                total_points=pts,
-                total_participating_students=int(row["total_participating_students"]),
-                total_game_participations=int(row["total_game_participations"]),
-                rank=current_rank,
-            )
-        )
-
-    winner_status = get_winner_status(college_leaderboard)
-
-    game_turnout = [
-        GameTurnoutItem(
-            game_id=int(r["game_id"]),
-            game_name=str(r["game_name"]),
-            total_count=int(r["total_count"]),
-            winner_count=int(r["winner_count"]),
-            participant_count=int(r["participant_count"]),
-        )
-        for r in turnout_rows
-    ]
-
-    status_breakdown = StatusBreakdown(
-        valid_count=int(status_row["valid_count"]) if status_row else 0,
-        reversed_count=int(status_row["reversed_count"]) if status_row else 0,
-        winner_count=int(status_row["winner_count"]) if status_row else 0,
-        participant_count=int(status_row["participant_count"]) if status_row else 0,
-    )
-
-    bucket_totals: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    for r in velocity_rows:
-        dt = _parse_utc_timestamp(r.get("created_at"))
-        if dt is None:
-            continue
-        floored_min = (dt.minute // bucket_mins) * bucket_mins
-        bucket_dt = dt.replace(minute=floored_min, second=0, microsecond=0)
-        bucket_key = bucket_dt.strftime("%Y-%m-%dT%H:%M:00Z")
-        entry = bucket_totals[bucket_key]
-        entry[0] += 1
-        entry[1] += int(r.get("points") or 0)
-
-    sorted_buckets = sorted(bucket_totals.items(), key=lambda kv: kv[0])[-max_buckets:]
-    participation_velocity = [
-        VelocityPoint(bucket=b, count=vals[0], points=vals[1])
-        for b, vals in sorted_buckets
-    ]
-
-    summary_kpis = LiveGraphSummaryKPIs(
-        total_participating_colleges=int(kpi_row["total_colleges"]) if kpi_row else 0,
-        total_registered_students=int(kpi_row["total_students"]) if kpi_row else 0,
-        total_games=int(kpi_row["total_games"]) if kpi_row else 0,
-        total_participation_records=int(kpi_row["total_participations"]) if kpi_row else 0,
-        total_points_distributed=int(kpi_row["total_points"]) if kpi_row else 0,
-        active_subscribers=max(0, int(active_subscribers)),
-    )
-
-    return LiveGraphSnapshotPayload(
-        generated_at=datetime.now(timezone.utc).isoformat(),
-        summary_kpis=summary_kpis,
-        winner_status=winner_status,
-        college_leaderboard=college_leaderboard,
-        participation_velocity=participation_velocity,
-        game_turnout=game_turnout,
-        status_breakdown=status_breakdown,
+    return build_optimized_live_graph_snapshot(
+        db,
+        active_subscribers=active_subscribers,
+        velocity_bucket_minutes=velocity_bucket_minutes,
+        max_velocity_buckets=max_velocity_buckets,
+        snapshot_cls=LiveGraphSnapshotPayload,
+        kpis_cls=LiveGraphSummaryKPIs,
+        college_item_cls=CollegeScoreItem,
+        turnout_item_cls=GameTurnoutItem,
+        status_cls=StatusBreakdown,
+        velocity_cls=VelocityPoint,
+        get_winner_status_fn=get_winner_status,
     )
 
 
@@ -307,13 +179,14 @@ class LiveGraphAggregator:
         self.max_velocity_buckets = int(max_velocity_buckets)
 
         self._state_lock = threading.RLock()
-        self._refresh_lock = threading.Lock()
+        self._single_flight = SingleFlightGroup()
         self._loop_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
             weakref.WeakKeyDictionary()
         )
 
         self._snapshot: Optional[LiveGraphSnapshotPayload] = None
         self._snapshot_json_bytes: Optional[bytes] = None
+        self._snapshot_etag: Optional[str] = None
         self._dirty: bool = True
         self._dirty_seq: int = 0
         self._last_refresh: float = 0.0
@@ -467,7 +340,7 @@ class LiveGraphAggregator:
         request_id: str = "",
         force: bool = False,
     ) -> tuple[LiveGraphSnapshotPayload, int]:
-        with self._refresh_lock:
+        def _do_refresh() -> tuple[LiveGraphSnapshotPayload, int]:
             with self._state_lock:
                 now = time.monotonic()
                 if not force and self._snapshot is not None:
@@ -485,12 +358,15 @@ class LiveGraphAggregator:
             )
             duration_ms = round((time.monotonic() - started) * 1000.0, 3)
 
-            payload_json = new_snapshot.model_dump_json()
-            payload_bytes = payload_json.encode("utf-8")
+            snapshot_dict = new_snapshot.model_dump(mode="json")
+            payload_bytes = dumps_json_bytes(snapshot_dict)
+            payload_json = payload_bytes.decode("utf-8")
+            payload_etag = compute_etag(payload_bytes)
 
             with self._state_lock:
                 self._snapshot = new_snapshot
                 self._snapshot_json_bytes = payload_bytes
+                self._snapshot_etag = payload_etag
                 self._last_refresh = time.monotonic()
                 self._refresh_count += 1
                 self._last_refresh_duration_ms = duration_ms
@@ -523,7 +399,7 @@ class LiveGraphAggregator:
                 try:
                     self._cache.set_json(
                         LIVE_GRAPH_CACHE_KEY,
-                        new_snapshot.model_dump(mode="json"),
+                        snapshot_dict,
                         ttl_seconds=self.redis_snapshot_ttl_seconds,
                     )
                 except Exception:
@@ -540,6 +416,8 @@ class LiveGraphAggregator:
                 subscriber_count=len(subs_to_notify),
             )
             return new_snapshot, frame_version
+
+        return self._single_flight.do("live_graph_snapshot", _do_refresh)
 
     def notify_dirty(self, event: Optional[dict[str, Any]] = None) -> None:
         """Mark the cached snapshot dirty and trigger a debounced refresh + SSE fanout."""
@@ -615,13 +493,13 @@ class LiveGraphAggregator:
         snapshot, _ = await self.get_snapshot_with_version(force=force, request_id=request_id)
         return snapshot
 
-    async def get_snapshot_json_bytes(
+    async def get_snapshot_json_bytes_and_etag(
         self,
+        request_id: str = "",
         *,
         force: bool = False,
-        request_id: str = "",
-    ) -> bytes:
-        """Return pre-serialized UTF-8 JSON bytes for zero-copy HTTP snapshot responses."""
+    ) -> tuple[bytes, str]:
+        """Return pre-serialized UTF-8 JSON bytes and weak ETag for snapshot responses."""
         with self._state_lock:
             now = time.monotonic()
             if (
@@ -629,23 +507,42 @@ class LiveGraphAggregator:
                 and self._snapshot_json_bytes is not None
                 and (not self._dirty or (now - self._last_refresh) < self.debounce_seconds)
             ):
-                return self._snapshot_json_bytes
+                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
+                return self._snapshot_json_bytes, etag
 
         if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
             try:
                 cached = self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
                 if isinstance(cached, dict):
-                    return json.dumps(cached, separators=(",", ":"), default=str).encode("utf-8")
+                    cached_bytes = dumps_json_bytes(cached)
+                    return cached_bytes, compute_etag(cached_bytes)
             except Exception:
                 pass
 
         await self.get_snapshot_with_version(force=force, request_id=request_id)
         with self._state_lock:
             if self._snapshot_json_bytes is not None:
-                return self._snapshot_json_bytes
+                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
+                return self._snapshot_json_bytes, etag
             assert self._snapshot is not None
-            self._snapshot_json_bytes = self._snapshot.model_dump_json().encode("utf-8")
-            return self._snapshot_json_bytes
+            payload_bytes = dumps_json_bytes(self._snapshot.model_dump(mode="json"))
+            etag = compute_etag(payload_bytes)
+            self._snapshot_json_bytes = payload_bytes
+            self._snapshot_etag = etag
+            return payload_bytes, etag
+
+    async def get_snapshot_json_bytes(
+        self,
+        *,
+        force: bool = False,
+        request_id: str = "",
+    ) -> bytes:
+        """Return pre-serialized UTF-8 JSON bytes for zero-copy HTTP snapshot responses."""
+        payload_bytes, _ = await self.get_snapshot_json_bytes_and_etag(
+            request_id=request_id,
+            force=force,
+        )
+        return payload_bytes
 
     async def get_snapshot_with_version(
         self,
