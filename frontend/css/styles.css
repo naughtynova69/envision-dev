@@ -1589,7 +1589,8 @@ tbody tr:last-child td {
     0 0 38px color-mix(in srgb, var(--accent-lime) 24%, transparent),
     0 0 64px color-mix(in srgb, var(--accent-violet) 20%, transparent);
   border-radius: 0;
-  max-width: 100%;
+  width: 100%;
+  max-width: min(304px, 100%);
 }
 
 .qr-box svg {
@@ -1615,6 +1616,8 @@ tbody tr:last-child td {
   letter-spacing: 0.08em;
   color: var(--bg-obsidian);
   word-break: break-all;
+  overflow-wrap: anywhere;
+  max-width: 100%;
   text-align: center;
 }
 
@@ -1888,6 +1891,13 @@ tbody tr:last-child td {
   color: var(--bg-obsidian);
   border: 1px solid var(--accent-lime);
   box-shadow: 3px 3px 0 var(--accent-violet);
+}
+
+.tab-btn.is-active .pill-neutral,
+.tab-btn[aria-selected="true"] .pill-neutral {
+  background: var(--bg-obsidian);
+  color: var(--accent-lime);
+  border-color: var(--bg-obsidian);
 }
 
 .toolbar-row {
@@ -2521,7 +2531,8 @@ button.audit-pill:disabled {
     justify-content: flex-end;
   }
 
-  .brand-subtitle {
+  .brand-subtitle,
+  .brand-trigger-chevron {
     display: none;
   }
 
