@@ -345,6 +345,7 @@ def post_cc_code(
     payload: AdminCCCodeCreateRequest,
     admin: AuthenticatedUser = Depends(require_admin),
     db: Database = Depends(get_db),
+    cache: Optional[CacheService] = Depends(get_cache),
     settings: Settings = Depends(get_app_settings),
 ) -> CCCodeOption:
     request_id, ip_hash = _ctx(request, settings)
@@ -356,6 +357,7 @@ def post_cc_code(
         is_active=payload.is_active,
         request_id=request_id,
         ip_hash=ip_hash,
+        cache=cache,
     )
 
 
@@ -368,6 +370,7 @@ def patch_cc_code(
     payload: AdminCCCodeUpdateRequest,
     admin: AuthenticatedUser = Depends(require_admin),
     db: Database = Depends(get_db),
+    cache: Optional[CacheService] = Depends(get_cache),
     settings: Settings = Depends(get_app_settings),
 ) -> CCCodeOption:
     request_id, ip_hash = _ctx(request, settings)
@@ -379,6 +382,7 @@ def patch_cc_code(
         is_active=payload.is_active,
         request_id=request_id,
         ip_hash=ip_hash,
+        cache=cache,
     )
 
 
@@ -577,6 +581,7 @@ def update_audit_mode(
     payload: AuditModeUpdateRequest,
     admin: AuthenticatedUser = Depends(require_admin),
     db: Database = Depends(get_db),
+    cache: Optional[CacheService] = Depends(get_cache),
     settings: Settings = Depends(get_app_settings),
 ) -> AuditModeResponse:
     request_id, ip_hash = _ctx(request, settings)
@@ -587,6 +592,7 @@ def update_audit_mode(
         read_only_freeze=payload.read_only_freeze,
         request_id=request_id,
         ip_hash=ip_hash,
+        cache=cache,
     )
 
 
