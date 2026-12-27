@@ -1,0 +1,285 @@
+"""Pure-ASGI HTTP performance middleware: Server-Timing, static caching, and fast-path GZip."""
+
+from __future__ import annotations
+
+import gzip
+import time
+from typing import Iterable
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from .metrics import ENGINE_METRICS
+
+GZIP_MIN_BYTES = 1024
+GZIP_COMPRESS_LEVEL = 4
+STATIC_CACHE_CONTROL = b"public, max-age=300, stale-while-revalidate=86400"
+
+_EXACT_COMPRESSIBLE_TYPES = frozenset(
+    {
+        b"application/json",
+        b"application/javascript",
+        b"image/svg+xml",
+    }
+)
+
+
+def _accepts_gzip(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+    for raw_k, raw_v in headers:
+        if raw_k.lower() != b"accept-encoding":
+            continue
+        val = raw_v.lower()
+        if b"gzip" not in val:
+            continue
+        if b";" not in val:
+            return True
+        for part in val.split(b","):
+            item = part.strip()
+            if not item.startswith(b"gzip"):
+                continue
+            segments = [seg.strip() for seg in item.split(b";")]
+            if segments[0] != b"gzip":
+                continue
+            q_val = 1.0
+            for param in segments[1:]:
+                if param.startswith(b"q="):
+                    try:
+                        q_val = float(param[2:].strip())
+                    except ValueError:
+                        q_val = 0.0
+            if q_val > 0.0:
+                return True
+    return False
+
+
+def _is_compressible_content_type(content_type: bytes) -> bool:
+    if not content_type:
+        return False
+    media_type = content_type.split(b";", 1)[0].strip().lower()
+    if media_type == b"text/event-stream":
+        return False
+    if media_type.startswith(b"text/"):
+        return True
+    return media_type in _EXACT_COMPRESSIBLE_TYPES
+
+
+def _ensure_vary_accept_encoding(
+    headers: list[tuple[bytes, bytes]],
+) -> list[tuple[bytes, bytes]]:
+    existing_tokens: list[str] = []
+    has_vary = False
+    for k, v in headers:
+        if k.lower() == b"vary":
+            has_vary = True
+            for part in v.decode("latin-1").split(","):
+                tok = part.strip()
+                if tok:
+                    existing_tokens.append(tok)
+    if not has_vary:
+        headers.append((b"vary", b"Accept-Encoding"))
+        return headers
+    lowered = {tok.lower() for tok in existing_tokens}
+    if "*" in lowered or "accept-encoding" in lowered:
+        return headers
+    existing_tokens.append("Accept-Encoding")
+    merged = [(k, v) for k, v in headers if k.lower() != b"vary"]
+    merged.append((b"vary", ", ".join(existing_tokens).encode("latin-1")))
+    return merged
+
+
+def _replace_header(
+    headers: list[tuple[bytes, bytes]],
+    name_lower: bytes,
+    value: bytes,
+) -> list[tuple[bytes, bytes]]:
+    filtered = [(k, v) for k, v in headers if k.lower() != name_lower]
+    filtered.append((name_lower, value))
+    return filtered
+
+
+class HttpPerformanceEngineMiddleware:
+    """Pure-ASGI middleware adding Server-Timing, static Cache-Control, and fast-path GZip.
+
+    Invariants:
+    - Never sets ``Cache-Control`` on ``/api/*`` or HTML routes.
+    - Never buffers ``text/event-stream``, non-200 responses, non-gzip clients, or
+      known tiny payloads (``Content-Length < 1024``).
+    - Emits ``Vary: Accept-Encoding`` on compressible responses and updates
+      ``Content-Length`` accurately when compressing.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        minimum_size: int = GZIP_MIN_BYTES,
+        compresslevel: int = GZIP_COMPRESS_LEVEL,
+    ) -> None:
+        self.app = app
+        self.minimum_size = max(0, int(minimum_size))
+        self.compresslevel = int(compresslevel)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path") or "/")
+        method = str(scope.get("method") or "GET").upper()
+        is_api = path == "/api" or path.startswith("/api/")
+        is_static = path.startswith("/static/")
+        started = time.perf_counter() if is_api else 0.0
+        accepts_gzip = method != "HEAD" and _accepts_gzip(scope.get("headers") or ())
+
+        passthrough = False
+        buffering = False
+        start_message: Message | None = None
+        buffered_headers: list[tuple[bytes, bytes]] = []
+        status_code = 200
+        body_buffer = bytearray()
+        metrics_recorded = False
+
+        def _record_api_metrics(status: int, elapsed_ms: float) -> None:
+            nonlocal metrics_recorded
+            if not is_api or metrics_recorded:
+                return
+            metrics_recorded = True
+            ENGINE_METRICS.inc("http.api.requests")
+            ENGINE_METRICS.inc(f"http.api.status.{status}")
+            ENGINE_METRICS.observe_ms("http.api.duration_ms", elapsed_ms)
+
+        def _finalize_headers(
+            headers: list[tuple[bytes, bytes]],
+            status: int,
+            *,
+            is_compressible: bool,
+            has_cache_control: bool,
+        ) -> tuple[list[tuple[bytes, bytes]], float]:
+            elapsed_ms = 0.0
+            if is_static and 200 <= status < 400 and not has_cache_control:
+                headers.append((b"cache-control", STATIC_CACHE_CONTROL))
+            if is_compressible:
+                headers = _ensure_vary_accept_encoding(headers)
+            if is_api:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                headers.append((b"server-timing", f"app;dur={elapsed_ms:.2f}".encode("ascii")))
+            return headers, elapsed_ms
+
+        async def _wrapped_send(message: Message) -> None:
+            nonlocal passthrough, buffering, start_message, buffered_headers, status_code
+
+            if passthrough:
+                await send(message)
+                return
+
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                status_code = int(message.get("status", 200))
+                headers = [(bytes(k), bytes(v)) for k, v in (message.get("headers") or ())]
+                content_type = b""
+                has_content_encoding = False
+                has_cache_control = False
+                known_content_length: int | None = None
+
+                for k, v in headers:
+                    low = k.lower()
+                    if low == b"content-type":
+                        content_type = v
+                    elif low == b"content-encoding":
+                        has_content_encoding = True
+                    elif low == b"cache-control":
+                        has_cache_control = True
+                    elif low == b"content-length":
+                        try:
+                            known_content_length = int(v.strip())
+                        except ValueError:
+                            known_content_length = None
+
+                is_compressible = (
+                    status_code == 200
+                    and method != "HEAD"
+                    and not has_content_encoding
+                    and _is_compressible_content_type(content_type)
+                )
+
+                should_buffer = (
+                    is_compressible
+                    and accepts_gzip
+                    and (known_content_length is None or known_content_length >= self.minimum_size)
+                )
+
+                if not should_buffer:
+                    headers, elapsed_ms = _finalize_headers(
+                        headers,
+                        status_code,
+                        is_compressible=is_compressible,
+                        has_cache_control=has_cache_control,
+                    )
+                    _record_api_metrics(status_code, elapsed_ms)
+                    passthrough = True
+                    await send({**message, "headers": headers})
+                    return
+
+                # Defer sending start until the body size is known for fast-path GZip.
+                buffering = True
+                start_message = message
+                if is_static and 200 <= status_code < 400 and not has_cache_control:
+                    headers.append((b"cache-control", STATIC_CACHE_CONTROL))
+                buffered_headers = _ensure_vary_accept_encoding(headers)
+                return
+
+            if msg_type == "http.response.body" and buffering:
+                chunk = message.get("body", b"")
+                if chunk:
+                    body_buffer.extend(chunk)
+                if message.get("more_body", False):
+                    return
+
+                raw_body = bytes(body_buffer)
+                body_buffer.clear()
+                headers = buffered_headers
+                out_body = raw_body
+
+                if len(raw_body) >= self.minimum_size:
+                    compressed = gzip.compress(raw_body, compresslevel=self.compresslevel)
+                    if len(compressed) < len(raw_body):
+                        out_body = compressed
+                        headers = _replace_header(headers, b"content-encoding", b"gzip")
+                        headers = _replace_header(
+                            headers,
+                            b"content-length",
+                            str(len(out_body)).encode("ascii"),
+                        )
+                        ENGINE_METRICS.inc("http.gzip.compressed")
+                        ENGINE_METRICS.inc("http.gzip.bytes_saved", len(raw_body) - len(out_body))
+
+                elapsed_ms = 0.0
+                if is_api:
+                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                    headers.append((b"server-timing", f"app;dur={elapsed_ms:.2f}".encode("ascii")))
+                _record_api_metrics(status_code, elapsed_ms)
+
+                passthrough = True
+                buffering = False
+                assert start_message is not None
+                await send({**start_message, "headers": headers})
+                await send({"type": "http.response.body", "body": out_body, "more_body": False})
+                return
+
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _wrapped_send)
+        except Exception:
+            if is_api and not metrics_recorded:
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                _record_api_metrics(500, elapsed_ms)
+                ENGINE_METRICS.inc("http.api.errors")
+            raise
+
+
+__all__ = [
+    "GZIP_MIN_BYTES",
+    "GZIP_COMPRESS_LEVEL",
+    "STATIC_CACHE_CONTROL",
+    "HttpPerformanceEngineMiddleware",
+]
