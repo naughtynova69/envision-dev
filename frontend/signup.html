@@ -1,19 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Envision 2026 — Student Registration</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
-    rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/css/styles.css" />
   <link rel="stylesheet" href="/static/css/theme-override.css" />
 </head>
-
 <body>
   <header class="topbar">
     <div class="brand">
@@ -35,7 +31,7 @@
         <h2>Create Student Account</h2>
         <span class="pill pill-neutral">QR MINT</span>
       </div>
-      <p class="card-copy">Register with your college and CC code to receive your unique Envision QR pass.</p>
+      <p class="card-copy">Register with your college to receive your unique Envision QR pass.</p>
 
       <div id="signup-error" class="alert alert-error hidden" role="alert"></div>
 
@@ -52,16 +48,9 @@
             <input id="phone" type="tel" required placeholder="e.g. 9876543210" autocomplete="tel" />
           </div>
           <div>
-            <label for="cc-code-select">CC Code</label>
-            <select id="cc-code-select" required>
-              <option value="">Loading CC codes...</option>
-            </select>
+            <label for="cc-code">CC Code</label>
+            <input id="cc-code" type="text" required minlength="2" maxlength="64" placeholder="e.g. CC-101" class="input-mono" />
           </div>
-        </div>
-
-        <div id="other-cc-wrap" class="other-field-wrap hidden">
-          <label for="other-cc-name">Enter Your CC Name</label>
-          <input id="other-cc-name" type="text" minlength="2" maxlength="255" placeholder="Enter Your CC Name" />
         </div>
 
         <label for="college-select">College</label>
@@ -69,22 +58,14 @@
           <option value="">Loading colleges...</option>
         </select>
 
-        <div id="other-college-wrap" class="other-field-wrap hidden">
-          <label for="other-college-name">Enter Your College Name</label>
-          <input id="other-college-name" type="text" minlength="2" maxlength="255"
-            placeholder="Enter Your College Name" />
-        </div>
-
         <div class="form-row-2">
           <div>
             <label for="password">Password (min 6 chars)</label>
-            <input id="password" type="password" required minlength="6" placeholder="Create password"
-              autocomplete="new-password" />
+            <input id="password" type="password" required minlength="6" placeholder="Create password" autocomplete="new-password" />
           </div>
           <div>
             <label for="confirm-password">Confirm Password</label>
-            <input id="confirm-password" type="password" required minlength="6" placeholder="Re-enter password"
-              autocomplete="new-password" />
+            <input id="confirm-password" type="password" required minlength="6" placeholder="Re-enter password" autocomplete="new-password" />
           </div>
         </div>
 
@@ -99,5 +80,4 @@
 
   <script type="module" src="/static/js/signup.js"></script>
 </body>
-
 </html>

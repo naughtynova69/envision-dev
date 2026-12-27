@@ -57,17 +57,23 @@ def get_volunteer_history(
     user: AuthenticatedUser = Depends(require_volunteer),
     db: Database = Depends(get_db),
 ) -> VolunteerHistoryResponse:
-    """Strictly scoped volunteer history: only student name and marks."""
     with db.connection() as conn:
         rows = conn.fetchall(
             """
             SELECT
                 p.id AS participation_id,
                 s.full_name AS student_name,
+                c.name AS college_name,
+                g.name AS game_name,
+                p.result,
                 p.points,
-                p.is_valid
+                p.is_valid,
+                p.notes,
+                p.created_at
             FROM participations p
             JOIN users s ON s.id = p.student_id
+            JOIN colleges c ON c.id = s.college_id
+            JOIN games g ON g.id = p.game_id
             WHERE p.volunteer_id = ?
             ORDER BY p.created_at DESC, p.id DESC
             """,
@@ -77,7 +83,13 @@ def get_volunteer_history(
         VolunteerHistoryItem(
             participation_id=int(r["participation_id"]),
             student_name=r["student_name"],
-            marks=int(r["points"]) if bool(r["is_valid"]) else 0,
+            college_name=r["college_name"],
+            game_name=r["game_name"],
+            result=RESULT_LABELS[r["result"]],  # type: ignore[arg-type]
+            points_awarded=int(r["points"]),
+            is_valid=bool(r["is_valid"]),
+            notes=r["notes"],
+            recorded_at=str(r["created_at"]),
         )
         for r in rows
     ]

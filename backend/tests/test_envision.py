@@ -447,46 +447,17 @@ def test_volunteer_history_is_scoped_to_own_scans(app_client):
     assert h1.status_code == 200
     r1 = h1.json()["records"]
     assert len(r1) == 1
-    assert set(r1[0].keys()) == {"participation_id", "student_name", "marks"}
     assert r1[0]["student_name"] == "Aarav Sharma"
-    assert r1[0]["marks"] == 10
-    for forbidden in ("game_name", "result", "points_awarded", "college_name", "email", "phone", "cc_code"):
-        assert forbidden not in r1[0]
+    assert r1[0]["game_name"] == "Football"
+    assert r1[0]["result"] == "Winner"
+    assert r1[0]["points_awarded"] == 10
 
     h2 = client.get("/api/v1/volunteers/me/history", headers=vol2_headers)
     assert h2.status_code == 200
     r2 = h2.json()["records"]
     assert len(r2) == 1
-    assert set(r2[0].keys()) == {"participation_id", "student_name", "marks"}
     assert r2[0]["student_name"] == "Diya Patel"
-    assert r2[0]["marks"] == 5
-
-
-def test_student_registration_supports_other_college_and_cc_name(app_client):
-    client, _ = app_client
-
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "full_name": "Meera Joshi",
-            "email": "meera.joshi@example.com",
-            "phone": "9876543999",
-            "other_college_name": "Thakur College of Engineering",
-            "other_cc_name": "TSDC Contingent",
-            "password": "Password123!",
-            "confirm_password": "Password123!",
-        },
-    )
-    assert reg.status_code == 201, reg.text
-    user = reg.json()["user"]
-    assert user["college_name"] == "Thakur College of Engineering"
-    assert user["cc_code"].startswith("CC-")
-
-    colleges = client.get("/api/v1/auth/colleges").json()
-    assert any(c["name"] == "Thakur College of Engineering" for c in colleges)
-
-    cc_codes = client.get("/api/v1/auth/cc-codes").json()
-    assert any(cc["name"] == "TSDC Contingent" and cc["code"] == user["cc_code"] for cc in cc_codes)
+    assert r2[0]["game_name"] == "Code Sprint"
 
 
 def test_admin_cc_code_crud_student_reassign_and_rbac(app_client):

@@ -44,12 +44,10 @@ class StudentRegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=255)
     email: str = Field(..., min_length=3, max_length=255)
     phone: str = Field(..., min_length=1, max_length=32)
-    cc_code: Optional[str] = Field(default=None, max_length=64)
-    other_cc_name: Optional[str] = Field(default=None, max_length=255)
+    cc_code: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=6, max_length=255)
     confirm_password: str = Field(..., min_length=1, max_length=255)
-    college_id: Optional[int] = Field(default=None, gt=0)
-    other_college_name: Optional[str] = Field(default=None, max_length=255)
+    college_id: int = Field(..., gt=0)
 
 
 class AdminCreateUserRequest(BaseModel):
@@ -110,7 +108,13 @@ class AssignedGameItem(BaseModel):
 class VolunteerHistoryItem(BaseModel):
     participation_id: int
     student_name: str
-    marks: int
+    college_name: str
+    game_name: str
+    result: Literal["Winner", "Participated"]
+    points_awarded: int
+    is_valid: bool
+    notes: str
+    recorded_at: str
 
 
 class VolunteerHistoryResponse(BaseModel):
