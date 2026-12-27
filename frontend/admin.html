@@ -10,8 +10,8 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
     rel="stylesheet" />
-  <link rel="stylesheet" href="/static/css/styles.css?v=3" />
-  <link rel="stylesheet" href="/static/css/theme-override.css?v=3" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/css/theme-override.css?v=4" />
 </head>
 
 <body>
@@ -294,6 +294,59 @@
         </form>
       </section>
 
+      <section class="card card--navy">
+        <div class="kicker kicker-primary">01B // ASSIGNABLE GAMES (CRUD)</div>
+        <div class="card-header">
+          <h2>Manage Games</h2>
+          <div class="inline-actions">
+            <span id="games-count-pill" class="pill pill-neutral">0 GAMES</span>
+            <span class="pill pill-winner">ADMIN ONLY</span>
+          </div>
+        </div>
+        <p class="card-copy">Create, read, edit, update, or delete games available in the Assign Games lists.</p>
+        <div id="games-alert" class="alert hidden" role="status"></div>
+        <form id="create-game-form" class="grid-2">
+          <div>
+            <label for="game-name-input">Game Name</label>
+            <input id="game-name-input" type="text" required minlength="2" maxlength="255"
+              placeholder="e.g. Chess Championship" />
+          </div>
+          <div>
+            <label for="game-category-input">Category</label>
+            <input id="game-category-input" type="text" required maxlength="100"
+              placeholder="e.g. Sports, Tech, Academics" />
+          </div>
+          <div class="grid-span-full">
+            <label for="game-desc-input">Description (optional)</label>
+            <input id="game-desc-input" type="text" maxlength="500"
+              placeholder="Short description of the game or event rules" />
+          </div>
+          <div class="grid-span-full">
+            <button id="create-game-btn" class="btn btn-primary" type="submit">Add Game</button>
+          </div>
+        </form>
+        <div class="table-wrap" style="margin-top: 1.25rem;">
+          <table>
+            <thead>
+              <tr>
+                <th>Sr No</th>
+                <th>Game Name</th>
+                <th>Category</th>
+                <th>Description</th>
+                <th>Volunteers</th>
+                <th>Scans</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-games-tbody">
+              <tr>
+                <td colspan="7" class="muted">Loading games...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card card--light">
         <div class="kicker kicker-primary">02 // VOLUNTEER ACCOUNT MANAGEMENT &amp; SCAN TOTALS</div>
         <div class="card-header">
@@ -572,6 +625,31 @@
     </div>
   </div>
 
+  <!-- Edit Game Modal -->
+  <div id="modal-edit-game" class="env-modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="modal-edit-game-title">
+    <div class="env-modal">
+      <div class="kicker kicker-primary">ADMIN EXCLUSIVE</div>
+      <h2 id="modal-edit-game-title">Edit / Update Game</h2>
+      <form id="edit-game-form">
+        <input id="edit-game-id" type="hidden" />
+        <label for="edit-game-name">Game Name</label>
+        <input id="edit-game-name" type="text" required minlength="2" maxlength="255" />
+
+        <label for="edit-game-category">Category</label>
+        <input id="edit-game-category" type="text" required maxlength="100" />
+
+        <label for="edit-game-desc">Description (optional)</label>
+        <input id="edit-game-desc" type="text" maxlength="500" />
+
+        <div class="env-modal-actions">
+          <button class="btn btn-primary" type="submit">Save Changes</button>
+          <button id="cancel-edit-game-btn" class="btn btn-secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Reset Confirmation Modal: CONFIRM on LEFT, DENY on RIGHT -->
   <div id="modal-reset-confirm" class="env-modal-backdrop hidden" role="dialog" aria-modal="true"
     aria-labelledby="modal-reset-title">
@@ -589,7 +667,7 @@
     </div>
   </div>
 
-  <script type="module" src="/static/js/admin.js?v=3"></script>
+  <script type="module" src="/static/js/admin.js?v=4"></script>
 </body>
 
 </html>

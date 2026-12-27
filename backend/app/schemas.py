@@ -290,3 +290,24 @@ class AdminResetResponse(BaseModel):
     participations_cleared: int
     audit_logs_cleared: int
     message: str
+
+
+class AdminGameItem(BaseModel):
+    game_id: int
+    game_name: str
+    category: str
+    description: str
+    volunteer_count: int = 0
+    participation_count: int = 0
+
+
+class AdminGameCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=255)
+    category: str = Field(default="General", min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+
+
+class AdminGameUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    category: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    description: Optional[str] = Field(default=None, max_length=500)

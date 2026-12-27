@@ -13,6 +13,9 @@ from ..schemas import (
     AdminCreateUserRequest,
     AdminCreateUserResponse,
     AdminDashboardSummary,
+    AdminGameCreateRequest,
+    AdminGameItem,
+    AdminGameUpdateRequest,
     AdminIndividualRecordsResponse,
     AdminResetResponse,
     AdminStudentDetailItem,
@@ -131,22 +134,166 @@ def list_audit_logs(
     return get_audit_logs(db)
 
 
-@router.get("/games", response_model=list[AssignedGameItem])
+def _fetch_admin_game(conn, game_id: int) -> AdminGameItem:
+    row = conn.fetchone(
+        """
+        SELECT g.id AS game_id, g.name AS game_name, g.category, g.description,
+               (SELECT COUNT(*) FROM volunteer_game_assignments vga WHERE vga.game_id = g.id) AS volunteer_count,
+               (SELECT COUNT(*) FROM participations p WHERE p.game_id = g.id) AS participation_count
+        FROM games g
+        WHERE g.id = ?
+        """,
+        (game_id,),
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game not found")
+    return AdminGameItem(
+        game_id=int(row["game_id"]),
+        game_name=row["game_name"],
+        category=row["category"],
+        description=row["description"],
+        volunteer_count=int(row["volunteer_count"]),
+        participation_count=int(row["participation_count"]),
+    )
+
+
+@router.get("/games", response_model=list[AdminGameItem])
 def list_all_games(
     _: AuthenticatedUser = Depends(require_admin),
     db: Database = Depends(get_db),
-) -> list[AssignedGameItem]:
+) -> list[AdminGameItem]:
     with db.connection() as conn:
-        rows = conn.fetchall("SELECT id AS game_id, name AS game_name, category, description FROM games ORDER BY name ASC")
+        rows = conn.fetchall(
+            """
+            SELECT g.id AS game_id, g.name AS game_name, g.category, g.description,
+                   (SELECT COUNT(*) FROM volunteer_game_assignments vga WHERE vga.game_id = g.id) AS volunteer_count,
+                   (SELECT COUNT(*) FROM participations p WHERE p.game_id = g.id) AS participation_count
+            FROM games g
+            ORDER BY g.name ASC
+            """
+        )
     return [
-        AssignedGameItem(
+        AdminGameItem(
             game_id=int(r["game_id"]),
             game_name=r["game_name"],
             category=r["category"],
             description=r["description"],
+            volunteer_count=int(r["volunteer_count"]),
+            participation_count=int(r["participation_count"]),
         )
         for r in rows
     ]
+
+
+@router.post("/games", response_model=AdminGameItem, status_code=status.HTTP_201_CREATED)
+def admin_create_game(
+    payload: AdminGameCreateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> AdminGameItem:
+    name = payload.name.strip()
+    category = payload.category.strip() or "General"
+    description = payload.description.strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Game name must be at least 2 characters")
+    with db.transaction() as conn:
+        try:
+            game_id = conn.insert_and_get_id(
+                "INSERT INTO games (name, category, description) VALUES (?, ?, ?)",
+                (name, category, description),
+            )
+        except DuplicateRecordError:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A game with this name already exists")
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="GAME_CREATED",
+            entity_type="game",
+            entity_id=game_id,
+            details={"name": name, "category": category, "description": description},
+        )
+        item = _fetch_admin_game(conn, game_id)
+    cache.invalidate_competition_caches()
+    return item
+
+
+@router.patch("/games/{game_id}", response_model=AdminGameItem)
+def admin_update_game(
+    game_id: int,
+    payload: AdminGameUpdateRequest,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> AdminGameItem:
+    with db.transaction() as conn:
+        existing = conn.fetchone(
+            "SELECT id, name, category, description FROM games WHERE id = ?",
+            (game_id,),
+        )
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game not found")
+        new_name = payload.name.strip() if payload.name is not None else existing["name"]
+        new_category = payload.category.strip() if payload.category is not None else existing["category"]
+        new_description = payload.description.strip() if payload.description is not None else existing["description"]
+        if len(new_name) < 2:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Game name must be at least 2 characters")
+        if not new_category:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Category cannot be empty")
+        try:
+            conn.execute(
+                "UPDATE games SET name = ?, category = ?, description = ? WHERE id = ?",
+                (new_name, new_category, new_description, game_id),
+            )
+        except DuplicateRecordError:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A game with this name already exists")
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="GAME_UPDATED",
+            entity_type="game",
+            entity_id=game_id,
+            details={
+                "old_name": existing["name"],
+                "new_name": new_name,
+                "old_category": existing["category"],
+                "new_category": new_category,
+            },
+        )
+        item = _fetch_admin_game(conn, game_id)
+    cache.invalidate_competition_caches()
+    return item
+
+
+@router.delete("/games/{game_id}")
+def admin_delete_game(
+    game_id: int,
+    admin: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: CacheService = Depends(get_cache),
+) -> dict:
+    with db.transaction() as conn:
+        existing = conn.fetchone("SELECT id, name, category FROM games WHERE id = ?", (game_id,))
+        if existing is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Game not found")
+        cnt = conn.fetchone("SELECT COUNT(*) AS cnt FROM participations WHERE game_id = ?", (game_id,))
+        if cnt and int(cnt["cnt"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete game while participation records exist",
+            )
+        conn.execute("DELETE FROM volunteer_game_assignments WHERE game_id = ?", (game_id,))
+        conn.execute("DELETE FROM games WHERE id = ?", (game_id,))
+        _write_audit_log(
+            conn,
+            actor_id=admin.id,
+            action="GAME_DELETED",
+            entity_type="game",
+            entity_id=game_id,
+            details={"name": existing["name"], "category": existing["category"]},
+        )
+    cache.invalidate_competition_caches()
+    return {"status": "deleted", "id": game_id}
 
 
 @router.post("/users", response_model=AdminCreateUserResponse, status_code=status.HTTP_201_CREATED)

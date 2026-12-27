@@ -608,6 +608,74 @@ def test_admin_reset_clears_scores_and_logs_and_blocks_non_admin(app_client):
     assert logs[0]["action"] == "EVENT_RESET"
 
 
+def test_admin_games_crud_and_rbac(app_client):
+    client, _ = app_client
+    s1_headers = _login(client, "aarav@ait.edu")
+    vol_headers = _login(client, "volunteer1@envision.edu")
+    admin_headers = _login(client, "admin@envision.edu")
+
+    # Non-admins cannot read, create, edit/update, or delete games
+    for hdrs in (s1_headers, vol_headers):
+        assert client.get("/api/v1/admin/games", headers=hdrs).status_code == 403
+        assert client.post("/api/v1/admin/games", headers=hdrs, json={"name": "Hack Game", "category": "Tech"}).status_code == 403
+        assert client.patch("/api/v1/admin/games/1", headers=hdrs, json={"name": "Renamed"}).status_code == 403
+        assert client.delete("/api/v1/admin/games/1", headers=hdrs).status_code == 403
+
+    # Create
+    created = client.post(
+        "/api/v1/admin/games",
+        headers=admin_headers,
+        json={"name": "Chess Championship", "category": "Board Games", "description": "Knockout rounds"},
+    )
+    assert created.status_code == 201, created.text
+    gid = created.json()["game_id"]
+    assert created.json()["game_name"] == "Chess Championship"
+    assert created.json()["volunteer_count"] == 0
+    assert created.json()["participation_count"] == 0
+
+    # Duplicate rejected
+    dup = client.post(
+        "/api/v1/admin/games",
+        headers=admin_headers,
+        json={"name": "Chess Championship", "category": "Other"},
+    )
+    assert dup.status_code == 409
+
+    # Read
+    games = client.get("/api/v1/admin/games", headers=admin_headers).json()
+    assert any(g["game_id"] == gid and g["game_name"] == "Chess Championship" for g in games)
+
+    # Edit / Update
+    updated = client.patch(
+        f"/api/v1/admin/games/{gid}",
+        headers=admin_headers,
+        json={"name": "Rapid Chess", "category": "Strategy", "description": "10 min clock"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["game_name"] == "Rapid Chess"
+    assert updated.json()["category"] == "Strategy"
+    assert updated.json()["description"] == "10 min clock"
+
+    # Delete unused game succeeds even if a volunteer is assigned
+    vol_list = client.get("/api/v1/admin/volunteers", headers=admin_headers).json()
+    v1 = next(v for v in vol_list if v["email"] == "volunteer1@envision.edu")
+    orig_games = list(v1["assigned_game_ids"])
+    assert client.patch(
+        f"/api/v1/admin/volunteers/{v1['id']}",
+        headers=admin_headers,
+        json={"game_ids": orig_games + [gid]},
+    ).status_code == 200
+    assert client.delete(f"/api/v1/admin/games/{gid}", headers=admin_headers).status_code == 200
+
+    # Deleting a game with participation records is blocked (409)
+    assert client.post(
+        "/api/v1/participation",
+        headers=vol_headers,
+        json={"qr_token": "ENV-AIT-1001", "game_id": 1, "result": "winner", "idempotency_key": "game-del-guard"},
+    ).status_code == 200
+    assert client.delete("/api/v1/admin/games/1", headers=admin_headers).status_code == 409
+
+
 def test_rate_limit_blocks_repeated_login_attempts(app_client):
     client, _ = app_client
     statuses = [

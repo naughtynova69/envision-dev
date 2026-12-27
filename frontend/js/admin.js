@@ -153,7 +153,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // Click backdrop to close non-destructive modals
-["modal-volunteer-created", "modal-edit-cc", "modal-edit-student", "modal-edit-volunteer"].forEach((id) => {
+["modal-volunteer-created", "modal-edit-cc", "modal-edit-student", "modal-edit-volunteer", "modal-edit-game"].forEach((id) => {
   const el = document.getElementById(id);
   el.addEventListener("click", (e) => {
     if (e.target === el) closeModal(id);
@@ -458,6 +458,31 @@ function renderVolunteersTables(volunteers, recordsData, auditLogs) {
   }
 }
 
+function renderGamesTable(games) {
+  document.getElementById("games-count-pill").textContent = `${games.length} GAMES`;
+  const tbody = document.getElementById("admin-games-tbody");
+  if (!games || games.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" class="muted">No games created yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = games
+    .map((g, idx) => `
+      <tr>
+        <td class="mono">${idx + 1}</td>
+        <td><strong>${escapeHtml(g.game_name)}</strong></td>
+        <td>${escapeHtml(g.category)}</td>
+        <td>${g.description ? escapeHtml(g.description) : '<span class="muted">—</span>'}</td>
+        <td class="mono">${g.volunteer_count ?? 0}</td>
+        <td class="mono">${g.participation_count ?? 0}</td>
+        <td class="inline-actions">
+          <button class="btn btn-secondary btn-sm" type="button" data-game-action="edit" data-id="${g.game_id}">Edit</button>
+          <button class="btn btn-danger btn-sm" type="button" data-game-action="delete" data-id="${g.game_id}" ${(g.participation_count || 0) > 0 ? 'title="Cannot delete while participation records exist"' : ""}>Delete</button>
+        </td>
+      </tr>
+    `)
+    .join("");
+}
+
 function populateGameSelects(games) {
   const html = games
     .map((g) => `<option value="${g.game_id}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
@@ -497,6 +522,7 @@ async function refreshAllData(showErrors = true) {
     renderHome(dashboard, recordsData);
     renderCCCodes(ccCodes);
     renderStudentsTables(students);
+    renderGamesTable(games);
     renderVolunteersTables(volunteers, recordsData, auditLogs);
     populateGameSelects(games);
   } catch (err) {
@@ -744,6 +770,83 @@ document.getElementById("edit-volunteer-form").addEventListener("submit", async 
     await refreshAllData(true);
   } catch (err) {
     showError(err.message || "Failed to update volunteer account");
+  }
+});
+
+// --- Admin-Exclusive Games CRUD ---
+const gamesAlert = document.getElementById("games-alert");
+function showGamesAlert(msg, type = "success") {
+  gamesAlert.className = `alert alert-${type}`;
+  gamesAlert.textContent = msg;
+  gamesAlert.classList.remove("hidden");
+}
+
+document.getElementById("create-game-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  gamesAlert.classList.add("hidden");
+  const payload = {
+    name: document.getElementById("game-name-input").value.trim(),
+    category: document.getElementById("game-category-input").value.trim(),
+    description: document.getElementById("game-desc-input").value.trim(),
+  };
+  try {
+    const created = await apiFetch("/api/v1/admin/games", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showGamesAlert(`Added game: ${created.game_name} (${created.category})`, "success");
+    e.target.reset();
+    await refreshAllData(true);
+  } catch (err) {
+    showGamesAlert(err.message || "Failed to create game", "error");
+  }
+});
+
+document.getElementById("admin-games-tbody").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-game-action]");
+  if (!btn) return;
+  const id = Number(btn.getAttribute("data-id"));
+  const action = btn.getAttribute("data-game-action");
+  const game = cachedGames.find((item) => item.game_id === id);
+  if (!game) return;
+
+  if (action === "edit") {
+    document.getElementById("edit-game-id").value = String(game.game_id);
+    document.getElementById("edit-game-name").value = game.game_name;
+    document.getElementById("edit-game-category").value = game.category;
+    document.getElementById("edit-game-desc").value = game.description || "";
+    openModal("modal-edit-game");
+  } else if (action === "delete") {
+    gamesAlert.classList.add("hidden");
+    try {
+      await apiFetch(`/api/v1/admin/games/${id}`, { method: "DELETE" });
+      showGamesAlert(`Deleted game: ${game.game_name}.`, "success");
+      await refreshAllData(true);
+    } catch (err) {
+      showGamesAlert(err.message || "Failed to delete game", "error");
+    }
+  }
+});
+
+document.getElementById("cancel-edit-game-btn").addEventListener("click", () => closeModal("modal-edit-game"));
+document.getElementById("edit-game-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  gamesAlert.classList.add("hidden");
+  const id = document.getElementById("edit-game-id").value;
+  try {
+    const updated = await apiFetch(`/api/v1/admin/games/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        name: document.getElementById("edit-game-name").value.trim(),
+        category: document.getElementById("edit-game-category").value.trim(),
+        description: document.getElementById("edit-game-desc").value.trim(),
+      }),
+    });
+    closeModal("modal-edit-game");
+    showGamesAlert(`Updated game: ${updated.game_name} (${updated.category})`, "success");
+    await refreshAllData(true);
+  } catch (err) {
+    showGamesAlert(err.message || "Failed to update game", "error");
   }
 });
 
