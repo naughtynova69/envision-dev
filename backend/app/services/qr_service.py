@@ -166,14 +166,16 @@ def resolve_and_verify_qr(
             )
 
         user_sql = (
-            "SELECT id, full_name, college_id, custom_college_name, qr_secret, static_qr_code, is_active "
-            "FROM users WHERE id = ? AND role = 'student'"
+            "SELECT u.id, u.full_name, u.college_id, u.custom_college_name, "
+            "c.name AS college_name, u.qr_secret, u.static_qr_code, u.is_active "
+            "FROM users u "
+            "LEFT JOIN colleges c ON c.id = u.college_id "
+            "WHERE u.id = ? AND u.role = 'student'"
         )
-        student = (
-            conn.fetchone_for_update(user_sql, (parsed.student_id,))
-            if lock_student
-            else conn.fetchone(user_sql, (parsed.student_id,))
-        )
+        # PostgreSQL forbids FOR UPDATE on the nullable side of a LEFT JOIN.
+        if lock_student and conn.backend == "postgres":
+            user_sql = f"{user_sql} FOR UPDATE OF u"
+        student = conn.fetchone(user_sql, (parsed.student_id,))
         if student is None:
             return QRResolutionResult(
                 valid=False,
@@ -184,14 +186,7 @@ def resolve_and_verify_qr(
                 message=_REASON_MESSAGES["student_not_found"],
             )
 
-        college_name = str(student.get("custom_college_name") or "").strip()
-        if student.get("college_id") is not None:
-            col_row = conn.fetchone(
-                "SELECT name FROM colleges WHERE id = ?",
-                (int(student["college_id"]),),
-            )
-            if col_row is not None and col_row.get("name"):
-                college_name = str(col_row["name"])
+        college_name = _resolve_college_name(student)
 
         student_id = int(student["id"])
         student_name = str(student["full_name"])
@@ -257,14 +252,16 @@ def resolve_and_verify_qr(
         )
 
     static_sql = (
-        "SELECT id, full_name, college_id, custom_college_name, static_qr_code, is_active "
-        "FROM users WHERE static_qr_code = ? AND role = 'student'"
+        "SELECT u.id, u.full_name, u.college_id, u.custom_college_name, "
+        "c.name AS college_name, u.static_qr_code, u.is_active "
+        "FROM users u "
+        "LEFT JOIN colleges c ON c.id = u.college_id "
+        "WHERE u.static_qr_code = ? AND u.role = 'student'"
     )
-    student = (
-        conn.fetchone_for_update(static_sql, (clean_token,))
-        if lock_student
-        else conn.fetchone(static_sql, (clean_token,))
-    )
+    # PostgreSQL forbids FOR UPDATE on the nullable side of a LEFT JOIN.
+    if lock_student and conn.backend == "postgres":
+        static_sql = f"{static_sql} FOR UPDATE OF u"
+    student = conn.fetchone(static_sql, (clean_token,))
     if student is None:
         return QRResolutionResult(
             valid=False,
@@ -274,14 +271,7 @@ def resolve_and_verify_qr(
             message=_REASON_MESSAGES["invalid_static_code"],
         )
 
-    college_name = str(student.get("custom_college_name") or "").strip()
-    if student.get("college_id") is not None:
-        col_row = conn.fetchone(
-            "SELECT name FROM colleges WHERE id = ?",
-            (int(student["college_id"]),),
-        )
-        if col_row is not None and col_row.get("name"):
-            college_name = str(col_row["name"])
+    college_name = _resolve_college_name(student)
 
     student_id = int(student["id"])
     student_name = str(student["full_name"])
