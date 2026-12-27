@@ -140,8 +140,8 @@ function renderLeaderboardChart(colleges) {
     const x = labelX + ratio * barMaxW;
     const tickVal = Math.round(maxPoints * ratio);
     return `
-      <line x1="${x.toFixed(1)}" y1="${topPad - 6}" x2="${x.toFixed(1)}" y2="${svgHeight - bottomPad}" stroke="#302F2C" stroke-dasharray="3 3" />
-      <text x="${x.toFixed(1)}" y="${svgHeight - 6}" fill="#A6A49A" font-family="Fira Code, monospace" font-size="11" text-anchor="middle">${tickVal}</text>
+      <line x1="${x.toFixed(1)}" y1="${topPad - 6}" x2="${x.toFixed(1)}" y2="${svgHeight - bottomPad}" stroke="rgba(255, 255, 255, 0.08)" stroke-dasharray="3 4" />
+      <text x="${x.toFixed(1)}" y="${svgHeight - 6}" fill="#9CA3AF" font-family="'JetBrains Mono', monospace" font-size="11" text-anchor="middle">${tickVal}</text>
     `;
   }).join("");
 
@@ -151,7 +151,10 @@ function renderLeaderboardChart(colleges) {
       const isLeader = topScore > 0 && pts === topScore;
       const y = topPad + idx * rowH;
       const barW = pts > 0 ? Math.max(8, (pts / maxPoints) * barMaxW) : 2;
-      const barColor = isLeader ? "#E3FF05" : "#ECE5D1";
+      const barFill = isLeader ? "url(#lb-grad-leader)" : "url(#lb-grad-contender)";
+      const textFill = isLeader ? "#CCFF00" : "#F4F4F8";
+      const scoreFill = isLeader ? "#CCFF00" : "#00F0FF";
+      const filterAttr = isLeader && pts > 0 ? ' filter="url(#lb-glow-leader)"' : "";
       const rankPrefix = isLeader ? `#${c.rank} [LEAD]` : `#${c.rank}`;
       const labelText = `${rankPrefix} ${truncateLabel(c.college_code || c.college_name, 14)}`;
       const aria = `Rank ${c.rank}, ${c.college_name}, ${pts} points, ${c.total_participating_students} students, ${c.total_game_participations} participations`;
@@ -165,10 +168,10 @@ function renderLeaderboardChart(colleges) {
           data-index="${idx}"
           aria-label="${escapeHtml(aria)}"
         >
-          <text x="${labelX - 10}" y="${y + 18}" fill="${isLeader ? "#E3FF05" : "#ECE5D1"}" font-family="Fira Code, monospace" font-size="12" font-weight="${isLeader ? "700" : "500"}" text-anchor="end">${escapeHtml(labelText)}</text>
-          <rect x="${labelX}" y="${y + 4}" width="${barMaxW}" height="22" fill="#1C1A19" stroke="#302F2C" />
-          <rect x="${labelX}" y="${y + 4}" width="${barW.toFixed(1)}" height="22" fill="${barColor}" />
-          <text x="${(labelX + barMaxW + 10).toFixed(1)}" y="${y + 19}" fill="${isLeader ? "#E3FF05" : "#ECE5D1"}" font-family="Fira Code, monospace" font-size="12" font-weight="700">${pts} pts</text>
+          <text x="${labelX - 10}" y="${y + 18}" fill="${textFill}" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="${isLeader ? "700" : "500"}" text-anchor="end">${escapeHtml(labelText)}</text>
+          <rect x="${labelX}" y="${y + 4}" width="${barMaxW}" height="22" rx="3" fill="#0B0B12" stroke="${isLeader ? "rgba(204, 255, 0, 0.32)" : "rgba(255, 255, 255, 0.1)"}" />
+          <rect x="${labelX}" y="${y + 4}" width="${barW.toFixed(1)}" height="22" rx="3" fill="${barFill}"${filterAttr} />
+          <text x="${(labelX + barMaxW + 10).toFixed(1)}" y="${y + 19}" fill="${scoreFill}" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">${pts} pts</text>
         </g>
       `;
     })
@@ -181,6 +184,25 @@ function renderLeaderboardChart(colleges) {
       role="list"
       aria-label="College leaderboard horizontal bar chart"
     >
+      <defs>
+        <linearGradient id="lb-grad-leader" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#CCFF00" />
+          <stop offset="78%" stop-color="#CCFF00" />
+          <stop offset="100%" stop-color="#7C3AED" />
+        </linearGradient>
+        <linearGradient id="lb-grad-contender" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#00F0FF" />
+          <stop offset="100%" stop-color="#7C3AED" />
+        </linearGradient>
+        <filter id="lb-glow-leader" x="-10%" y="-40%" width="120%" height="180%">
+          <feGaussianBlur stdDeviation="3" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="${svgWidth}" height="${svgHeight}" rx="6" fill="#050507" />
       ${gridLines}
       ${bars}
     </svg>
@@ -230,8 +252,8 @@ function renderVelocityChart(velocity) {
     const y = padTop + plotH - ratio * plotH;
     const val = Math.round(maxVal * ratio);
     return `
-      <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${svgWidth - padRight}" y2="${y.toFixed(1)}" stroke="#302F2C" stroke-dasharray="3 3" />
-      <text x="${padLeft - 8}" y="${(y + 4).toFixed(1)}" fill="#A6A49A" font-family="Fira Code, monospace" font-size="11" text-anchor="end">${val}</text>
+      <line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${svgWidth - padRight}" y2="${y.toFixed(1)}" stroke="rgba(255, 255, 255, 0.08)" stroke-dasharray="3 4" />
+      <text x="${padLeft - 8}" y="${(y + 4).toFixed(1)}" fill="#9CA3AF" font-family="'JetBrains Mono', monospace" font-size="11" text-anchor="end">${val}</text>
     `;
   }).join("");
 
@@ -257,10 +279,12 @@ function renderVelocityChart(velocity) {
     .filter((_, idx) => idx === 0 || idx === points.length - 1 || idx % labelStride === 0)
     .map(
       (p) =>
-        `<text x="${p.x.toFixed(1)}" y="${svgHeight - 8}" fill="#A6A49A" font-family="Fira Code, monospace" font-size="10" text-anchor="middle">${escapeHtml(formatBucketLabel(p.item.bucket))}</text>`
+        `<text x="${p.x.toFixed(1)}" y="${svgHeight - 8}" fill="#9CA3AF" font-family="'JetBrains Mono', monospace" font-size="10" text-anchor="middle">${escapeHtml(formatBucketLabel(p.item.bucket))}</text>`
     )
     .join("");
 
+  const dotFill = isPoints ? "#CCFF00" : "#00F0FF";
+  const haloFill = isPoints ? "rgba(124, 58, 237, 0.34)" : "rgba(0, 240, 255, 0.24)";
   const nodes = points
     .map((p) => {
       const timeLabel = formatBucketLabel(p.item.bucket);
@@ -275,7 +299,8 @@ function renderVelocityChart(velocity) {
           aria-label="${escapeHtml(aria)}"
         >
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="transparent" />
-          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="#E3FF05" stroke="#0E0E0D" stroke-width="1.5" />
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="7.5" fill="${haloFill}" />
+          <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${dotFill}" stroke="#050507" stroke-width="1.5" />
         </g>
       `;
     })
@@ -288,9 +313,29 @@ function renderVelocityChart(velocity) {
       role="list"
       aria-label="Participation velocity line chart"
     >
+      <defs>
+        <linearGradient id="vel-grad-line" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#00F0FF" />
+          <stop offset="52%" stop-color="#7C3AED" />
+          <stop offset="100%" stop-color="#CCFF00" />
+        </linearGradient>
+        <linearGradient id="vel-grad-area" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="${isPoints ? "#CCFF00" : "#00F0FF"}" stop-opacity="0.24" />
+          <stop offset="55%" stop-color="#7C3AED" stop-opacity="0.16" />
+          <stop offset="100%" stop-color="#050507" stop-opacity="0.02" />
+        </linearGradient>
+        <filter id="vel-glow-line" x="-8%" y="-20%" width="116%" height="140%">
+          <feGaussianBlur stdDeviation="2.5" result="blur" />
+          <feMerge>
+            <feMergeNode in="blur" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="${svgWidth}" height="${svgHeight}" rx="6" fill="#050507" />
       ${grid}
-      ${areaStr ? `<polygon points="${areaStr}" fill="rgba(227, 255, 5, 0.12)" />` : ""}
-      ${points.length > 1 ? `<polyline points="${polylineStr}" fill="none" stroke="#E3FF05" stroke-width="2.5" />` : ""}
+      ${areaStr ? `<polygon points="${areaStr}" fill="url(#vel-grad-area)" />` : ""}
+      ${points.length > 1 ? `<polyline points="${polylineStr}" fill="none" stroke="url(#vel-grad-line)" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" filter="url(#vel-glow-line)" />` : ""}
       ${xLabels}
       ${nodes}
     </svg>
@@ -358,11 +403,11 @@ function renderTurnoutChart(turnout, statusBreakdown) {
           data-index="${idx}"
           aria-label="${escapeHtml(aria)}"
         >
-          <text x="${labelX - 8}" y="${y + 16}" fill="#ECE5D1" font-family="Fira Code, monospace" font-size="11" text-anchor="end">${escapeHtml(truncateLabel(g.game_name, 16))}</text>
-          <rect x="${labelX}" y="${y + 4}" width="${barMaxW}" height="18" fill="#1C1A19" stroke="#302F2C" />
-          ${winW > 0 ? `<rect x="${labelX}" y="${y + 4}" width="${winW.toFixed(1)}" height="18" fill="#E3FF05" />` : ""}
-          ${partW > 0 ? `<rect x="${(labelX + winW).toFixed(1)}" y="${y + 4}" width="${partW.toFixed(1)}" height="18" fill="#ECE5D1" />` : ""}
-          <text x="${(labelX + barMaxW + 8).toFixed(1)}" y="${y + 17}" fill="#ECE5D1" font-family="Fira Code, monospace" font-size="11" font-weight="700">${total}</text>
+          <text x="${labelX - 8}" y="${y + 16}" fill="#F4F4F8" font-family="'JetBrains Mono', monospace" font-size="11" text-anchor="end">${escapeHtml(truncateLabel(g.game_name, 16))}</text>
+          <rect x="${labelX}" y="${y + 4}" width="${barMaxW}" height="18" rx="3" fill="#0B0B12" stroke="rgba(255, 255, 255, 0.1)" />
+          ${winW > 0 ? `<rect x="${labelX}" y="${y + 4}" width="${winW.toFixed(1)}" height="18" rx="2" fill="url(#to-grad-winner)" />` : ""}
+          ${partW > 0 ? `<rect x="${(labelX + winW).toFixed(1)}" y="${y + 4}" width="${partW.toFixed(1)}" height="18" rx="2" fill="url(#to-grad-participant)" />` : ""}
+          <text x="${(labelX + barMaxW + 8).toFixed(1)}" y="${y + 17}" fill="${total > 0 ? "#CCFF00" : "#9CA3AF"}" font-family="'JetBrains Mono', monospace" font-size="11" font-weight="700">${total}</text>
         </g>
       `;
     })
@@ -375,6 +420,17 @@ function renderTurnoutChart(turnout, statusBreakdown) {
       role="list"
       aria-label="Game turnout stacked bar chart"
     >
+      <defs>
+        <linearGradient id="to-grad-winner" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#CCFF00" />
+          <stop offset="100%" stop-color="#9BE600" />
+        </linearGradient>
+        <linearGradient id="to-grad-participant" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#00F0FF" />
+          <stop offset="100%" stop-color="#7C3AED" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="0" width="${svgWidth}" height="${svgHeight}" rx="6" fill="#050507" />
       ${bars}
     </svg>
   `;
