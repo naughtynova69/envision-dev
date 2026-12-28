@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import Field
 
 from ..cache import CacheService
 from ..config import Settings
@@ -16,8 +15,6 @@ from ..schemas import (
     ResetExecuteRequest,
     ResetExecuteResponse,
     ResetOverviewResponse,
-    ResetScope,
-    StrictSchema,
 )
 from ..security import AuthenticatedUser, get_app_settings, get_db, require_admin
 from ..services.audit_service import hash_ip, resolve_request_id
@@ -30,15 +27,6 @@ from ..services.reset_service import (
 router = APIRouter(tags=["Reset"])
 _v2_router = APIRouter(prefix="/api/admin/reset", tags=["Reset"])
 _v1_router = APIRouter(prefix="/api/v1/admin/reset", tags=["Reset"])
-
-
-class ResetExecuteBody(StrictSchema):
-    """Request body for `POST /api/admin/reset/execute` (allows optional TOTP when unenrolled)."""
-
-    scope: ResetScope
-    password: str = Field(..., min_length=1, max_length=255)
-    totp_code: Optional[str] = Field(default=None, max_length=12)
-    confirmation_phrase: str = Field(..., min_length=1, max_length=100)
 
 
 def _get_cache(request: Request) -> Optional[CacheService]:

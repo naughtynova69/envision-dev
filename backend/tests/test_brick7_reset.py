@@ -588,3 +588,24 @@ def test_reset_rollback_on_mid_transaction_failure_and_post_reset_custom_login(
         assert ov["counts"]["volunteers"] == 2
         assert ov["counts"]["participations"] == 1
         assert ov["recent_snapshots"] == []
+
+
+def test_reset_execute_accepts_explicit_null_totp_code(tmp_path: Path) -> None:
+    """Explicit `"totp_code": null` from the reset UI must behave identically to omitting the field."""
+    tc, _app, _backup_dir, _cfg = _build_brick7_client(tmp_path)
+    with tc as client:
+        admin_headers = _login(client, "admin@envision.edu")
+        resp = client.post(
+            "/api/admin/reset/execute",
+            headers={**admin_headers, "Idempotency-Key": "reset-null-totp-1"},
+            json={
+                "scope": "scores_only",
+                "password": "Envision@2026",
+                "totp_code": None,
+                "confirmation_phrase": "CONFIRM RESET SCORES_ONLY",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["executed"] is True
+        assert body["scope"] == "scores_only"

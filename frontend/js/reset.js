@@ -13,7 +13,7 @@ import { initShell, showToast } from "./nav.js";
 const PAGE_SIZE = 25;
 
 const SCOPE_DESCRIPTIONS = {
-  scores_only: "Wipes participations, score adjustments, QR scan events, and idempotency keys. Preserves users, colleges, and games.",
+  scores_only: "Wipes participations, score adjustments, and QR scan events. Preserves users, colleges, games, and idempotency keys.",
   users_only: "Wipes scores plus students, volunteers, assignments, OTP challenges, and non-admin sessions. Preserves admins, colleges, and games.",
   full_reset: "Wipes scores and non-admin users, then resets colleges, CC codes, games, and audit mode to clean defaults.",
 };
