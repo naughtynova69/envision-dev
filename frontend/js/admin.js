@@ -2,8 +2,10 @@ import {
   apiFetch,
   escapeHtml,
   formatTimestamp,
+  getCurrentUserMeta,
   getToken,
   requireAuthPage,
+  saveSession,
 } from "./api.js";
 import { initAppShell, showToast } from "./nav.js";
 
@@ -15,6 +17,8 @@ const state = {
   participations: [],
   participationsById: new Map(),
   usersById: new Map(),
+  editingGameId: null,
+  appShell: null,
   participationsQuery: {
     page: 1,
     pageSize: 50,
@@ -38,8 +42,10 @@ const state = {
   },
   eventSource: null,
   sseReconnectTimer: null,
+  sseReconnectPaused: false,
   sseRetryAttempt: 0,
   fallbackPollTimer: null,
+  isPollingActive: false,
   isServerlessPolling: false,
   pollIntervalMs: 10000,
   isUnloading: false,
@@ -210,7 +216,7 @@ function renderCollegeLeaderboardSVG(colleges, winnerStatus) {
 
       return `
         <g>
-          <title>${escapeHtml(c.college_name)} (${escapeHtml(c.college_code)}): ${pts} pts, ${c.total_participating_students} students, ${c.total_game_participations} participations</title>
+          <title>${escapeHtml(c.college_name)} (${escapeHtml(c.college_code)}): ${pts} pts, ${Number(c.total_participating_students) || 0} students, ${Number(c.total_game_participations) || 0} participations</title>
           <text x="8" y="${y + 18}" fill="${labelColor}" font-size="11" font-weight="${isLeader ? "700" : "500"}">${escapeHtml(shortLabel)}</text>
           <rect x="${leftLabelWidth}" y="${y + 5}" width="${barTrackWidth}" height="18" fill="#141211" stroke="#302F2C" stroke-width="1"></rect>
           ${barW > 0 ? `<rect x="${leftLabelWidth}" y="${y + 5}" width="${barW}" height="18" fill="${barFill}"></rect>` : ""}
@@ -414,25 +420,58 @@ async function loadLiveGraphSnapshot() {
   applyLiveGraphSnapshot(snapshot, { fromStream: false });
 }
 
-function stopSnapshotPolling() {
+function applyJitter(baseMs, factor = 0.2) {
+  const n = Math.max(0, Number(baseMs) || 0);
+  const delta = n * factor;
+  return Math.max(250, Math.round(n + (Math.random() * 2 - 1) * delta));
+}
+
+function isDocumentHidden() {
+  return typeof document !== "undefined" && document.hidden === true;
+}
+
+function stopSnapshotPolling({ keepActiveFlag = false } = {}) {
+  if (!keepActiveFlag) {
+    state.isPollingActive = false;
+  }
   if (state.fallbackPollTimer) {
-    clearInterval(state.fallbackPollTimer);
+    clearTimeout(state.fallbackPollTimer);
     state.fallbackPollTimer = null;
   }
 }
 
-function startSnapshotPolling(intervalMs = state.pollIntervalMs || 10000) {
-  if (state.isUnloading || state.fallbackPollTimer) return;
-  const cadence = Math.max(5000, Number(intervalMs) || 10000);
-  state.fallbackPollTimer = setInterval(() => {
-    if (!state.isUnloading) {
-      loadLiveGraphSnapshot().catch(() => {});
+function scheduleNextPoll(cadence) {
+  if (state.isUnloading || !state.isPollingActive || state.fallbackPollTimer || isDocumentHidden()) {
+    return;
+  }
+  const jitteredDelay = applyJitter(cadence, 0.2);
+  state.fallbackPollTimer = setTimeout(async () => {
+    state.fallbackPollTimer = null;
+    if (state.isUnloading || !state.isPollingActive || isDocumentHidden()) {
+      return;
     }
-  }, cadence);
+    await loadLiveGraphSnapshot().catch(() => {});
+    if (!state.isUnloading && state.isPollingActive && !isDocumentHidden()) {
+      scheduleNextPoll(cadence);
+    }
+  }, jitteredDelay);
+}
+
+function startSnapshotPolling(intervalMs = state.pollIntervalMs || 10000) {
+  if (state.isUnloading) return;
+  const cadence = Math.max(5000, Number(intervalMs) || 10000);
+  state.pollIntervalMs = cadence;
+  state.isPollingActive = true;
+  if (isDocumentHidden()) {
+    stopSnapshotPolling({ keepActiveFlag: true });
+    return;
+  }
+  scheduleNextPoll(cadence);
 }
 
 function closeLiveStream() {
   stopSnapshotPolling();
+  state.sseReconnectPaused = false;
   if (state.sseReconnectTimer) {
     clearTimeout(state.sseReconnectTimer);
     state.sseReconnectTimer = null;
@@ -465,6 +504,8 @@ function connectLiveStream() {
 
   es.onopen = () => {
     if (state.isServerlessPolling) return;
+    state.sseRetryAttempt = 0;
+    state.sseReconnectPaused = false;
     setStreamStatus("STREAM: LIVE", "winner");
   };
 
@@ -506,15 +547,59 @@ function connectLiveStream() {
       state.eventSource = null;
     }
     if (state.isUnloading || state.isServerlessPolling) return;
+    if (isDocumentHidden()) {
+      state.sseReconnectPaused = true;
+      setStreamStatus("STREAM: PAUSED", "neutral");
+      return;
+    }
     setStreamStatus("STREAM: RECONNECTING", "warning");
     state.sseRetryAttempt += 1;
-    const delayMs = Math.min(30000, 1500 * Math.pow(2, Math.min(4, state.sseRetryAttempt - 1)));
-    state.sseReconnectTimer = setTimeout(() => {
+    const baseDelayMs = Math.min(30000, 1500 * Math.pow(2, Math.min(4, state.sseRetryAttempt - 1)));
+    const delayMs = applyJitter(baseDelayMs, 0.2);
+    state.sseReconnectTimer = setTimeout(async () => {
+      state.sseReconnectTimer = null;
       if (state.isUnloading || state.isServerlessPolling) return;
-      loadLiveGraphSnapshot().catch(() => {});
+      if (isDocumentHidden()) {
+        state.sseReconnectPaused = true;
+        return;
+      }
+      await loadLiveGraphSnapshot().catch(() => {});
+      if (state.isUnloading || state.isServerlessPolling || isDocumentHidden()) return;
       connectLiveStream();
     }, delayMs);
   };
+}
+
+async function handleVisibilityChange() {
+  if (state.isUnloading) return;
+  if (isDocumentHidden()) {
+    if (state.isPollingActive) {
+      stopSnapshotPolling({ keepActiveFlag: true });
+    }
+    if (state.sseReconnectTimer) {
+      clearTimeout(state.sseReconnectTimer);
+      state.sseReconnectTimer = null;
+      state.sseReconnectPaused = true;
+    }
+    return;
+  }
+
+  if (state.isServerlessPolling || state.isPollingActive) {
+    stopSnapshotPolling({ keepActiveFlag: true });
+    await loadLiveGraphSnapshot().catch(() => {});
+    if (!state.isUnloading && !isDocumentHidden()) {
+      startSnapshotPolling(state.pollIntervalMs);
+    }
+    return;
+  }
+
+  if (state.sseReconnectPaused || (!state.eventSource && !state.sseReconnectTimer)) {
+    state.sseReconnectPaused = false;
+    await loadLiveGraphSnapshot().catch(() => {});
+    if (!state.isUnloading && !state.isServerlessPolling && !isDocumentHidden()) {
+      connectLiveStream();
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -565,8 +650,8 @@ function renderParticipationsTable(data) {
           ? `<span class="subtext">Adj: ${Number(r.adjustment_count)}</span>`
           : "";
       const reverseOrRestoreBtn = r.is_valid
-        ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="REVERSE" data-id="${r.participation_id}">Reverse</button>`
-        : `<button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="RESTORE" data-id="${r.participation_id}">Restore</button>`;
+        ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="REVERSE" data-id="${Number(r.participation_id)}">Reverse</button>`
+        : `<button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="RESTORE" data-id="${Number(r.participation_id)}">Restore</button>`;
 
       return `
         <tr>
@@ -577,13 +662,13 @@ function renderParticipationsTable(data) {
           <td>${escapeHtml(r.college_name)}</td>
           <td>${escapeHtml(r.game_name)}</td>
           <td>${resultPill}</td>
-          <td><strong>${r.is_valid ? r.points : 0}</strong>${!r.is_valid ? `<span class="subtext">(was ${r.points})</span>` : ""}</td>
+          <td><strong>${r.is_valid ? Number(r.points) || 0 : 0}</strong>${!r.is_valid ? `<span class="subtext">(was ${Number(r.points) || 0})</span>` : ""}</td>
           <td>${statusPill}${adjBadge}</td>
           <td>${escapeHtml(r.volunteer_name)}</td>
           <td>
             <div class="action-group">
-              <button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="VERIFY" data-id="${r.participation_id}">Verify</button>
-              <button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="CORRECT_SCORE" data-id="${r.participation_id}">Correct</button>
+              <button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="VERIFY" data-id="${Number(r.participation_id)}">Verify</button>
+              <button class="btn btn-secondary btn-xs-touch" type="button" data-adjust-action="CORRECT_SCORE" data-id="${Number(r.participation_id)}">Correct</button>
               ${reverseOrRestoreBtn}
             </div>
           </td>
@@ -637,11 +722,11 @@ function openAdjustModal(participationId, action) {
 
   document.getElementById("adjust-reason-input").value = "";
   document.getElementById("adjust-record-summary").innerHTML = `
-    <div class="detail-label">Record ID</div><div class="detail-value">#${record.participation_id}</div>
+    <div class="detail-label">Record ID</div><div class="detail-value">#${Number(record.participation_id)}</div>
     <div class="detail-label">Student</div><div class="detail-value">${escapeHtml(record.student_name)}</div>
     <div class="detail-label">College</div><div class="detail-value">${escapeHtml(record.college_name)}</div>
     <div class="detail-label">Game</div><div class="detail-value">${escapeHtml(record.game_name)}</div>
-    <div class="detail-label">Current</div><div class="detail-value">${escapeHtml(record.result)} (${record.points} pts) — ${record.is_valid ? "Valid" : "Reversed"}</div>
+    <div class="detail-label">Current</div><div class="detail-value">${escapeHtml(record.result)} (${Number(record.points) || 0} pts) — ${record.is_valid ? "Valid" : "Reversed"}</div>
   `;
 
   openModal("adjust-modal");
@@ -698,7 +783,7 @@ function renderCollegeAndGameOptions() {
   const newCcSelect = document.getElementById("new-cc-code");
 
   const collegeOpts = state.colleges
-    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)} (${escapeHtml(c.code)})${c.is_custom ? " [Custom]" : ""}</option>`)
+    .map((c) => `<option value="${Number(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.code)})${c.is_custom ? " [Custom]" : ""}</option>`)
     .join("");
 
   if (filterCollege) {
@@ -714,7 +799,7 @@ function renderCollegeAndGameOptions() {
   }
 
   const gameOpts = state.games
-    .map((g) => `<option value="${g.game_id}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
+    .map((g) => `<option value="${Number(g.game_id)}">${escapeHtml(g.game_name)} (${escapeHtml(g.category)})</option>`)
     .join("");
 
   if (filterGame) {
@@ -732,8 +817,8 @@ function renderCollegeAndGameOptions() {
     container.innerHTML = state.games
       .map(
         (g) => `
-        <label class="checkbox-card" for="${prefix}-game-${g.game_id}">
-          <input id="${prefix}-game-${g.game_id}" type="checkbox" value="${g.game_id}" />
+        <label class="checkbox-card" for="${prefix}-game-${Number(g.game_id)}">
+          <input id="${prefix}-game-${Number(g.game_id)}" type="checkbox" value="${Number(g.game_id)}" />
           <span>${escapeHtml(g.game_name)} <span class="subtext">${escapeHtml(g.category)}</span></span>
         </label>
       `,
@@ -773,11 +858,11 @@ function renderCollegesManagerTable() {
         : '<span class="pill pill-winner">Canonical</span>';
       const approveBtn =
         c.is_custom || !c.approved
-          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-college-action="approve" data-id="${c.id}">Approve</button>`
+          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-college-action="approve" data-id="${Number(c.id)}">Approve</button>`
           : "";
       const mergeBtn =
         state.colleges.length > 1
-          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-college-action="merge" data-id="${c.id}">Merge</button>`
+          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-college-action="merge" data-id="${Number(c.id)}">Merge</button>`
           : "";
       return `
         <tr>
@@ -814,7 +899,7 @@ function renderCCCodesTable() {
               class="btn btn-secondary btn-xs-touch"
               type="button"
               data-cc-action="toggle"
-              data-id="${cc.id}"
+              data-id="${Number(cc.id)}"
               data-next-active="${!cc.is_active}"
             >${toggleText}</button>
           </td>
@@ -851,7 +936,7 @@ function renderUsersDirectory(users) {
           : escapeHtml(u.college_name || "--");
       const editBtn =
         u.role !== "admin"
-          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-user-action="edit" data-id="${u.id}">Edit</button>`
+          ? `<button class="btn btn-secondary btn-xs-touch" type="button" data-user-action="edit" data-id="${Number(u.id)}">Edit</button>`
           : '<span class="subtext">Root Admin</span>';
       return `
         <tr>
@@ -878,19 +963,102 @@ async function loadUsersDirectory() {
   renderUsersDirectory(data.users || []);
 }
 
-async function loadProvisioningOptions() {
-  const [colleges, games, ccCodes] = await Promise.all([
-    apiFetch("/api/admin/colleges", { method: "GET" }),
-    apiFetch("/api/admin/games", { method: "GET" }),
-    apiFetch("/api/admin/cc-codes", { method: "GET" }),
-  ]);
+function renderGamesManagerTable() {
+  const tbody = document.getElementById("games-tbody");
+  if (!tbody) return;
+  if (state.games.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted">No games configured yet.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = state.games
+    .map((g) => {
+      const gid = Number(g.game_id);
+      const isEditing = state.editingGameId !== null && Number(state.editingGameId) === gid;
+      if (isEditing) {
+        return `
+          <tr data-editing-game-id="${gid}">
+            <td>
+              <input type="text" data-game-edit-field="name" aria-label="Game name" minlength="2" maxlength="120" value="${escapeHtml(g.game_name)}" style="margin-bottom:0.35rem;" />
+              <input type="text" data-game-edit-field="description" aria-label="Game description" maxlength="500" placeholder="Description (optional)" value="${escapeHtml(g.description || "")}" style="margin-bottom:0;" />
+            </td>
+            <td>
+              <input type="text" data-game-edit-field="category" aria-label="Game category" maxlength="60" value="${escapeHtml(g.category || "General")}" style="margin-bottom:0;" />
+            </td>
+            <td>
+              <div style="display:flex;gap:0.35rem;align-items:center;">
+                <input type="number" data-game-edit-field="winner_points" aria-label="Winner points" min="0" max="1000" value="${Number(g.winner_points) || 0}" style="width:76px;margin-bottom:0;" />
+                <span>/</span>
+                <input type="number" data-game-edit-field="participant_points" aria-label="Participant points" min="0" max="1000" value="${Number(g.participant_points) || 0}" style="width:76px;margin-bottom:0;" />
+              </div>
+            </td>
+            <td>
+              <span class="subtext">${Number(g.volunteer_count) || 0} volunteers</span>
+              <span class="subtext">${Number(g.participation_count) || 0} participations</span>
+            </td>
+            <td>
+              <select data-game-edit-field="is_active" aria-label="Game active status" style="width:auto;margin-bottom:0;">
+                <option value="true"${g.is_active ? " selected" : ""}>Active</option>
+                <option value="false"${!g.is_active ? " selected" : ""}>Inactive</option>
+              </select>
+            </td>
+            <td>
+              <div class="action-group">
+                <button class="btn btn-primary btn-xs-touch" type="button" data-game-action="save-edit" data-id="${gid}">Save</button>
+                <button class="btn btn-secondary btn-xs-touch" type="button" data-game-action="cancel-edit" data-id="${gid}">Cancel</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }
+
+      const statusPill = g.is_active
+        ? '<span class="pill pill-winner">Active</span>'
+        : '<span class="pill pill-invalid">Inactive</span>';
+      const toggleLabel = g.is_active ? "Deactivate" : "Activate";
+      return `
+        <tr>
+          <td>
+            <strong>${escapeHtml(g.game_name)}</strong>
+            ${g.description ? `<span class="subtext">${escapeHtml(g.description)}</span>` : ""}
+          </td>
+          <td><span class="badge">${escapeHtml(g.category || "General")}</span></td>
+          <td class="mono"><strong>${Number(g.winner_points) || 0}</strong>W / <strong>${Number(g.participant_points) || 0}</strong>P</td>
+          <td>
+            <span class="subtext">${Number(g.volunteer_count) || 0} volunteers</span>
+            <span class="subtext">${Number(g.participation_count) || 0} participations</span>
+          </td>
+          <td>${statusPill}</td>
+          <td>
+            <div class="action-group">
+              <button class="btn btn-secondary btn-xs-touch" type="button" data-game-action="edit" data-id="${gid}">Edit</button>
+              <button class="btn btn-secondary btn-xs-touch" type="button" data-game-action="toggle" data-id="${gid}" data-next-active="${!g.is_active}">${toggleLabel}</button>
+              <button class="btn btn-danger btn-xs-touch" type="button" data-game-action="delete" data-id="${gid}">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function applyProvisioningState({ colleges, games, ccCodes }) {
   state.colleges = Array.isArray(colleges) ? colleges : [];
   state.games = Array.isArray(games) ? games : [];
   state.ccCodes = Array.isArray(ccCodes) ? ccCodes : [];
 
   renderCollegeAndGameOptions();
   renderCollegesManagerTable();
+  renderGamesManagerTable();
   renderCCCodesTable();
+}
+
+async function loadProvisioningOptions() {
+  const [colleges, games, ccCodes] = await Promise.all([
+    apiFetch("/api/admin/colleges", { method: "GET" }),
+    apiFetch("/api/admin/games", { method: "GET" }),
+    apiFetch("/api/admin/cc-codes", { method: "GET" }),
+  ]);
+  applyProvisioningState({ colleges, games, ccCodes });
 }
 
 function syncCreateUserRoleUI() {
@@ -1158,6 +1326,185 @@ async function handleCollegeCreateSubmit(e) {
   }
 }
 
+async function handleGameCreateSubmit(e) {
+  e.preventDefault();
+  const alertBox = document.getElementById("games-alert");
+  hideInlineAlert(alertBox);
+
+  const name = document.getElementById("game-name-input").value.trim();
+  const category = document.getElementById("game-category-input").value.trim() || "General";
+  const description = document.getElementById("game-description-input").value.trim();
+  const winnerPoints = Number(document.getElementById("game-winner-points-input").value);
+  const participantPoints = Number(document.getElementById("game-participant-points-input").value);
+  const isActive = document.getElementById("game-active-input").value === "true";
+
+  if (name.length < 2) {
+    showInlineAlert(alertBox, "Game name must be at least 2 characters.", "error");
+    return;
+  }
+  if (!Number.isInteger(winnerPoints) || winnerPoints < 0 || winnerPoints > 1000) {
+    showInlineAlert(alertBox, "Winner points must be an integer between 0 and 1000.", "error");
+    return;
+  }
+  if (!Number.isInteger(participantPoints) || participantPoints < 0 || participantPoints > 1000) {
+    showInlineAlert(alertBox, "Participant points must be an integer between 0 and 1000.", "error");
+    return;
+  }
+
+  const submitBtn = document.getElementById("game-create-submit");
+  submitBtn.disabled = true;
+  try {
+    const created = await apiFetch("/api/admin/games", {
+      method: "POST",
+      autoIdempotency: true,
+      body: JSON.stringify({
+        name,
+        category,
+        description,
+        winner_points: winnerPoints,
+        participant_points: participantPoints,
+        is_active: isActive,
+      }),
+    });
+    e.target.reset();
+    document.getElementById("game-category-input").value = "General";
+    document.getElementById("game-winner-points-input").value = "10";
+    document.getElementById("game-participant-points-input").value = "5";
+    document.getElementById("game-active-input").value = "true";
+
+    showInlineAlert(alertBox, `Added game "${created.game_name}" (${created.category}).`, "success");
+    showToast(`Added game ${created.game_name}.`, "success");
+    await Promise.all([loadProvisioningOptions(), loadLiveGraphSnapshot(), loadAuditLogs()]);
+  } catch (err) {
+    showInlineAlert(alertBox, formatError(err, "Failed to create game"), "error");
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+async function handleGameInlineSave(gameId, rowEl, triggerBtn) {
+  const alertBox = document.getElementById("games-alert");
+  hideInlineAlert(alertBox);
+
+  const name = rowEl.querySelector('[data-game-edit-field="name"]')?.value.trim() || "";
+  const description = rowEl.querySelector('[data-game-edit-field="description"]')?.value.trim() || "";
+  const category = rowEl.querySelector('[data-game-edit-field="category"]')?.value.trim() || "";
+  const winnerPoints = Number(rowEl.querySelector('[data-game-edit-field="winner_points"]')?.value);
+  const participantPoints = Number(rowEl.querySelector('[data-game-edit-field="participant_points"]')?.value);
+  const isActive = rowEl.querySelector('[data-game-edit-field="is_active"]')?.value === "true";
+
+  if (name.length < 2) {
+    showInlineAlert(alertBox, "Game name must be at least 2 characters.", "error");
+    return;
+  }
+  if (!category) {
+    showInlineAlert(alertBox, "Category cannot be empty.", "error");
+    return;
+  }
+  if (!Number.isInteger(winnerPoints) || winnerPoints < 0 || winnerPoints > 1000) {
+    showInlineAlert(alertBox, "Winner points must be an integer between 0 and 1000.", "error");
+    return;
+  }
+  if (!Number.isInteger(participantPoints) || participantPoints < 0 || participantPoints > 1000) {
+    showInlineAlert(alertBox, "Participant points must be an integer between 0 and 1000.", "error");
+    return;
+  }
+
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    const updated = await apiFetch(`/api/admin/games/${Number(gameId)}`, {
+      method: "PATCH",
+      autoIdempotency: true,
+      body: JSON.stringify({
+        name,
+        category,
+        description,
+        winner_points: winnerPoints,
+        participant_points: participantPoints,
+        is_active: isActive,
+      }),
+    });
+    state.editingGameId = null;
+    showInlineAlert(alertBox, `Updated game "${updated.game_name}".`, "success");
+    showToast(`Updated game ${updated.game_name}.`, "success");
+    await Promise.all([
+      loadProvisioningOptions(),
+      loadLiveGraphSnapshot(),
+      loadUsersDirectory(),
+      loadAuditLogs(),
+    ]);
+  } catch (err) {
+    showInlineAlert(alertBox, formatError(err, "Failed to update game"), "error");
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+function openDeleteGameModal(gameId) {
+  const game = state.games.find((g) => Number(g.game_id) === Number(gameId));
+  if (!game) return;
+
+  const errBox = document.getElementById("delete-game-error");
+  hideInlineAlert(errBox);
+
+  document.getElementById("delete-game-id").value = String(Number(game.game_id));
+  const partCount = Number(game.participation_count) || 0;
+  const volCount = Number(game.volunteer_count) || 0;
+
+  document.getElementById("delete-game-copy").textContent =
+    partCount > 0
+      ? `Game "${game.game_name}" currently has ${partCount} participation record(s). Deleting it will be blocked unless participations are cleared.`
+      : `Delete "${game.game_name}" (${game.category})? This removes its volunteer game assignments and cannot be undone.`;
+
+  document.getElementById("delete-game-summary").innerHTML = `
+    <div class="detail-label">Game ID</div><div class="detail-value">#${Number(game.game_id)}</div>
+    <div class="detail-label">Name</div><div class="detail-value">${escapeHtml(game.game_name)}</div>
+    <div class="detail-label">Category</div><div class="detail-value">${escapeHtml(game.category || "General")}</div>
+    <div class="detail-label">Points</div><div class="detail-value">${Number(game.winner_points) || 0}W / ${Number(game.participant_points) || 0}P</div>
+    <div class="detail-label">Assignments</div><div class="detail-value">${volCount} volunteer(s), ${partCount} participation(s)</div>
+  `;
+
+  openModal("delete-game-modal");
+}
+
+async function handleDeleteGameSubmit(e) {
+  e.preventDefault();
+  const errBox = document.getElementById("delete-game-error");
+  const alertBox = document.getElementById("games-alert");
+  hideInlineAlert(errBox);
+  hideInlineAlert(alertBox);
+
+  const gameId = Number(document.getElementById("delete-game-id").value);
+  const game = state.games.find((g) => Number(g.game_id) === gameId);
+  const confirmBtn = document.getElementById("delete-game-confirm-btn");
+  confirmBtn.disabled = true;
+  try {
+    await apiFetch(`/api/admin/games/${gameId}`, {
+      method: "DELETE",
+      autoIdempotency: true,
+    });
+    if (state.editingGameId === gameId) {
+      state.editingGameId = null;
+    }
+    closeModal("delete-game-modal");
+    const label = game ? game.game_name : `#${gameId}`;
+    showInlineAlert(alertBox, `Deleted game "${label}".`, "success");
+    showToast(`Deleted game ${label}.`, "success");
+    await Promise.all([
+      loadProvisioningOptions(),
+      loadLiveGraphSnapshot(),
+      loadUsersDirectory(),
+      loadAuditLogs(),
+    ]);
+  } catch (err) {
+    const msg = formatError(err, "Failed to delete game");
+    showInlineAlert(errBox, msg, "error");
+    showInlineAlert(alertBox, msg, "error");
+  } finally {
+    confirmBtn.disabled = false;
+  }
+}
+
 function openMergeCollegeModal(sourceId) {
   const source = state.colleges.find((c) => Number(c.id) === Number(sourceId));
   if (!source) return;
@@ -1172,7 +1519,7 @@ function openMergeCollegeModal(sourceId) {
   const targetSelect = document.getElementById("merge-target-select");
   targetSelect.innerHTML = state.colleges
     .filter((c) => Number(c.id) !== Number(source.id))
-    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`)
+    .map((c) => `<option value="${Number(c.id)}">${escapeHtml(c.name)} (${escapeHtml(c.code)})</option>`)
     .join("");
 
   openModal("merge-college-modal");
@@ -1217,8 +1564,13 @@ async function handleCSVImportSubmit(e) {
   let csvText = document.getElementById("csv-text-input").value.trim();
   const fileInput = document.getElementById("csv-file-input");
   if (!csvText && fileInput.files && fileInput.files[0]) {
-    csvText = (await fileInput.files[0].text()).trim();
-    document.getElementById("csv-text-input").value = csvText;
+    try {
+      csvText = (await fileInput.files[0].text()).trim();
+      document.getElementById("csv-text-input").value = csvText;
+    } catch (err) {
+      showInlineAlert(alertBox, formatError(err, "Failed to read selected CSV file"), "error");
+      return;
+    }
   }
 
   if (!csvText) {
@@ -1255,7 +1607,7 @@ async function handleCSVImportSubmit(e) {
         .map(
           (errRow) => `
           <tr>
-            <td>${errRow.row_number}</td>
+            <td>${Number(errRow.row_number) || 0}</td>
             <td><code>${escapeHtml(errRow.email || "--")}</code></td>
             <td>${escapeHtml(errRow.error)}</td>
           </tr>
@@ -1304,7 +1656,7 @@ function downloadSampleCSV() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,7 +1699,7 @@ function renderVolunteerScanSummary(summary) {
       list
         .map(
           (v) =>
-            `<option value="${v.volunteer_id}">${escapeHtml(v.volunteer_name)} (${v.total_scans} scans)</option>`,
+            `<option value="${Number(v.volunteer_id)}">${escapeHtml(v.volunteer_name)} (${Number(v.total_scans) || 0} scans)</option>`,
         )
         .join("");
     actorSelect.value = prevVal;
@@ -1367,13 +1719,13 @@ function renderVolunteerScanSummary(summary) {
           <button
             class="btn btn-secondary btn-xs-touch"
             type="button"
-            data-filter-actor="${v.volunteer_id}"
+            data-filter-actor="${Number(v.volunteer_id)}"
           >View Logs</button>
         </div>
         <div class="scan-summary-stats">
-          <span>Scans: <strong>${v.total_scans}</strong></span>
-          <span>Valid: <strong>${v.valid_scans}</strong></span>
-          <span>Submitted: <strong>${v.submitted_count}</strong></span>
+          <span>Scans: <strong>${Number(v.total_scans) || 0}</strong></span>
+          <span>Valid: <strong>${Number(v.valid_scans) || 0}</strong></span>
+          <span>Submitted: <strong>${Number(v.submitted_count) || 0}</strong></span>
         </div>
       </div>
     `,
@@ -1407,7 +1759,7 @@ function renderAuditLogs(data) {
   tbody.innerHTML = items
     .map((a) => {
       const actorLabel = a.actor_name
-        ? `${escapeHtml(a.actor_name)} <span class="subtext">${escapeHtml(a.actor_role)} #${a.actor_id}</span>`
+        ? `${escapeHtml(a.actor_name)} <span class="subtext">${escapeHtml(a.actor_role)} #${Number(a.actor_id)}</span>`
         : `<span class="muted">${escapeHtml(a.actor_role || "system")}</span>`;
       return `
         <tr>
@@ -1467,6 +1819,15 @@ async function handleTOTPConfirm(e) {
       autoIdempotency: true,
       body: JSON.stringify({ code }),
     });
+    const freshUser = await apiFetch("/api/auth/me", { method: "GET" }).catch(() => null);
+    if (freshUser) {
+      saveSession(getToken(), freshUser);
+    } else {
+      const currentMeta = getCurrentUserMeta();
+      if (currentMeta) {
+        saveSession(getToken(), { ...currentMeta, has_totp: true });
+      }
+    }
     e.target.reset();
     showInlineAlert(alertBox, "Admin TOTP 2FA enabled successfully.", "success");
     await loadAuditLogs();
@@ -1479,13 +1840,33 @@ async function handleTOTPConfirm(e) {
 // Provisioning Tabs & Centralized Event Wiring (Zero Duplicate Listeners)
 // ---------------------------------------------------------------------------
 function activateProvisioningTab(tabName) {
-  const tabs = ["create", "volunteers", "cc", "csv"];
+  const tabs = ["create", "volunteers", "games", "cc", "csv"];
   for (const t of tabs) {
     const btn = document.getElementById(`tab-btn-${t}`);
     const panel = document.getElementById(`panel-${t}`);
     const selected = t === tabName;
     if (btn) btn.setAttribute("aria-selected", selected ? "true" : "false");
     if (panel) panel.classList.toggle("hidden", !selected);
+  }
+}
+
+function applyDashboardSummary(dashboard) {
+  if (!dashboard || typeof dashboard !== "object") return;
+  document.getElementById("stat-colleges").textContent = Number(dashboard.total_participating_colleges || 0);
+  document.getElementById("stat-students").textContent = Number(dashboard.total_registered_students || 0);
+  document.getElementById("stat-games").textContent = Number(dashboard.total_games || 0);
+  document.getElementById("stat-participations").textContent = Number(dashboard.total_participation_records || 0);
+  document.getElementById("stat-points").textContent = Number(dashboard.total_points_distributed || 0);
+
+  if (dashboard.winner_status) {
+    renderWinnerStatus(dashboard.winner_status);
+  }
+  if (Array.isArray(dashboard.college_leaderboard)) {
+    renderCollegeLeaderboardSVG(dashboard.college_leaderboard, dashboard.winner_status);
+    renderCollegeLeaderboardTable(dashboard.college_leaderboard);
+  }
+  if (Array.isArray(dashboard.volunteer_scan_counts)) {
+    renderVolunteerScanSummary(dashboard.volunteer_scan_counts);
   }
 }
 
@@ -1681,6 +2062,73 @@ function bindEventsOnce() {
   });
   document.getElementById("edit-user-form")?.addEventListener("submit", handleEditUserSubmit);
 
+  // Games CRUD Manager
+  document.getElementById("game-create-form")?.addEventListener("submit", handleGameCreateSubmit);
+  document.getElementById("games-tbody")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-game-action]");
+    if (!btn) return;
+    const gameId = Number(btn.getAttribute("data-id"));
+    const action = btn.getAttribute("data-game-action");
+    const alertBox = document.getElementById("games-alert");
+
+    if (action === "edit") {
+      hideInlineAlert(alertBox);
+      state.editingGameId = gameId;
+      renderGamesManagerTable();
+      return;
+    }
+    if (action === "cancel-edit") {
+      hideInlineAlert(alertBox);
+      state.editingGameId = null;
+      renderGamesManagerTable();
+      return;
+    }
+    if (action === "save-edit") {
+      const rowEl = btn.closest("tr");
+      if (rowEl) {
+        await handleGameInlineSave(gameId, rowEl, btn);
+      }
+      return;
+    }
+    if (action === "toggle") {
+      hideInlineAlert(alertBox);
+      const nextActive = btn.getAttribute("data-next-active") === "true";
+      btn.disabled = true;
+      try {
+        const updated = await apiFetch(`/api/admin/games/${gameId}`, {
+          method: "PATCH",
+          autoIdempotency: true,
+          body: JSON.stringify({ is_active: nextActive }),
+        });
+        showInlineAlert(
+          alertBox,
+          `Game "${updated.game_name}" is now ${updated.is_active ? "Active" : "Inactive"}.`,
+          "success",
+        );
+        showToast(
+          `${updated.game_name} ${updated.is_active ? "activated" : "deactivated"}.`,
+          "success",
+        );
+        await Promise.all([
+          loadProvisioningOptions(),
+          loadLiveGraphSnapshot(),
+          loadUsersDirectory(),
+          loadAuditLogs(),
+        ]);
+      } catch (err) {
+        showInlineAlert(alertBox, formatError(err, "Failed to update game status"), "error");
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (action === "delete") {
+      hideInlineAlert(alertBox);
+      openDeleteGameModal(gameId);
+    }
+  });
+  document.getElementById("delete-game-form")?.addEventListener("submit", handleDeleteGameSubmit);
+
   // CC Codes & College Registry Delegated Handlers
   document.getElementById("cc-create-form")?.addEventListener("submit", handleCCCreateSubmit);
   document.getElementById("cc-codes-tbody")?.addEventListener("click", async (e) => {
@@ -1739,7 +2187,13 @@ function bindEventsOnce() {
   document.getElementById("csv-file-input")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    document.getElementById("csv-text-input").value = await file.text();
+    const alertBox = document.getElementById("csv-import-alert");
+    hideInlineAlert(alertBox);
+    try {
+      document.getElementById("csv-text-input").value = await file.text();
+    } catch (err) {
+      showInlineAlert(alertBox, formatError(err, "Failed to read selected CSV file"), "error");
+    }
   });
   document.getElementById("csv-sample-btn")?.addEventListener("click", downloadSampleCSV);
   document.getElementById("csv-import-form")?.addEventListener("submit", handleCSVImportSubmit);
@@ -1796,6 +2250,10 @@ function bindEventsOnce() {
   document.getElementById("totp-generate-btn")?.addEventListener("click", handleTOTPSetup);
   document.getElementById("totp-confirm-form")?.addEventListener("submit", handleTOTPConfirm);
 
+  document.addEventListener("visibilitychange", () => {
+    handleVisibilityChange().catch(() => {});
+  });
+
   window.addEventListener("pagehide", () => {
     state.isUnloading = true;
     closeLiveStream();
@@ -1813,7 +2271,7 @@ async function init() {
   const user = await requireAuthPage(["admin"]);
   if (!user) return;
 
-  initAppShell({
+  state.appShell = initAppShell({
     subtitle: "ADMIN CONTROL",
     activePath: "/admin",
     onRefresh: refreshAllDashboardData,
@@ -1822,11 +2280,50 @@ async function init() {
 
   bindEventsOnce();
   syncCreateUserRoleUI();
-  const [health] = await Promise.all([
-    apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null),
-    refreshAllDashboardData(),
-  ]);
-  if (health?.serverless_polling === true) {
+  clearGlobalError();
+
+  let bootstrapData = null;
+  try {
+    bootstrapData = await apiFetch("/api/admin/bootstrap", { method: "GET" });
+  } catch (_) {
+    bootstrapData = null;
+  }
+
+  let healthSummary = null;
+  if (bootstrapData && typeof bootstrapData === "object") {
+    applyProvisioningState({
+      colleges: bootstrapData.colleges,
+      games: bootstrapData.games,
+      ccCodes: bootstrapData.cc_codes,
+    });
+    if (bootstrapData.dashboard) {
+      applyDashboardSummary(bootstrapData.dashboard);
+    }
+    if (bootstrapData.audit_mode && state.appShell?.setAuditModeUI) {
+      state.appShell.setAuditModeUI(bootstrapData.audit_mode);
+    }
+    if (bootstrapData.health_summary && typeof bootstrapData.health_summary === "object") {
+      healthSummary = bootstrapData.health_summary;
+    }
+    await Promise.all([
+      loadLiveGraphSnapshot(),
+      loadParticipations(),
+      loadUsersDirectory(),
+      loadAuditLogs(),
+    ]).catch((err) => showGlobalError(formatError(err, "Failed to load admin control data")));
+  } else {
+    const [health] = await Promise.all([
+      apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null),
+      refreshAllDashboardData(),
+    ]);
+    healthSummary = health;
+  }
+
+  if (!healthSummary || !("serverless_polling" in healthSummary)) {
+    healthSummary = await apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null);
+  }
+
+  if (healthSummary?.serverless_polling === true) {
     state.isServerlessPolling = true;
     setStreamStatus("STREAM: POLLING", "winner");
     startSnapshotPolling();

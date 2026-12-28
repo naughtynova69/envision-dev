@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -43,6 +44,7 @@ except ImportError:  # pragma: no cover
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", ""})
 _BASELINE_MIGRATION_VERSION = "0001_initial_schema"
 _BASELINE_MIGRATION_NAME = "Initial Brick 1 Envision schema"
+_SAVEPOINT_SEQ = itertools.count(1)
 
 
 def _is_vercel_runtime() -> bool:
@@ -273,14 +275,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_participations_active_student_game
     WHERE is_valid = 1;
 
 CREATE INDEX IF NOT EXISTS idx_colleges_cc_code ON colleges(cc_code);
+CREATE INDEX IF NOT EXISTS idx_colleges_name_lower_btrim ON colleges(LOWER(TRIM(name)));
 CREATE INDEX IF NOT EXISTS idx_cc_codes_active ON cc_codes(is_active);
+CREATE INDEX IF NOT EXISTS idx_cc_codes_code_upper ON cc_codes(UPPER(code));
 CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, is_active);
 CREATE INDEX IF NOT EXISTS idx_users_college_id ON users(college_id);
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users(LOWER(email));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_static_qr_code
     ON users(static_qr_code)
     WHERE static_qr_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_volunteer_assignments_game ON volunteer_game_assignments(game_id);
 
+CREATE INDEX IF NOT EXISTS idx_participations_game_id ON participations(game_id);
 CREATE INDEX IF NOT EXISTS idx_participations_valid_game_created
     ON participations(is_valid, game_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_participations_valid_student_points
@@ -825,6 +831,43 @@ class DBConnection:
         """Return SQL with `FOR UPDATE` (or `FOR UPDATE OF <table>`) on PostgreSQL."""
         return select_for_update(sql, self.backend, of=of)
 
+    @contextmanager
+    def savepoint(self) -> Iterator[None]:
+        """Create a nested SQL SAVEPOINT so inner errors roll back without aborting the outer tx."""
+        if self.backend == "postgres":
+            try:
+                with self.raw_conn.transaction():
+                    yield
+            except DatabaseError:
+                raise
+            except Exception as exc:
+                if psycopg is not None and isinstance(exc, getattr(psycopg, "Error", ())):
+                    raise _map_db_exception(exc, "postgres") from exc
+                raise
+            return
+
+        sp_name = f"sp_{next(_SAVEPOINT_SEQ)}"
+        try:
+            self.raw_conn.execute(f"SAVEPOINT {sp_name};")
+        except sqlite3.Error as exc:
+            raise _map_db_exception(exc, "sqlite") from exc
+        try:
+            yield
+        except Exception as exc:
+            try:
+                self.raw_conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name};")
+                self.raw_conn.execute(f"RELEASE SAVEPOINT {sp_name};")
+            except sqlite3.Error:
+                pass
+            if isinstance(exc, sqlite3.Error) and not isinstance(exc, DatabaseError):
+                raise _map_db_exception(exc, "sqlite") from exc
+            raise
+        else:
+            try:
+                self.raw_conn.execute(f"RELEASE SAVEPOINT {sp_name};")
+            except sqlite3.Error as exc:
+                raise _map_db_exception(exc, "sqlite") from exc
+
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         adapted = self._adapt_sql(sql)
         t0 = time.perf_counter()
@@ -908,19 +951,67 @@ class DBConnection:
 class Database:
     """Thread-safe database manager for Neon.tech PostgreSQL and SQLite WAL."""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        min_size: Optional[int] = None,
+        max_size: Optional[int] = None,
+        statement_timeout_ms: Optional[int] = None,
+    ) -> None:
         self.database_url = database_url
         self.is_postgres = database_url.startswith("postgresql://") or database_url.startswith("postgres://")
         self.backend = "postgres" if self.is_postgres else "sqlite"
         self._lock = threading.RLock()
         self._sqlite_path = "" if self.is_postgres else self._parse_sqlite_path(database_url)
         self._sqlite_conn: Optional[sqlite3.Connection] = None
+        self._sqlite_wal_active = False
+        self._sqlite_read_local = threading.local()
+        self._sqlite_read_conns: list[sqlite3.Connection] = []
+        self._sqlite_tx_local = threading.local()
         self._savepoint_seq = 0
         self._pg_url = _normalize_postgres_url(database_url) if self.is_postgres else ""
         self._pg_pool: Any = None
         self._pg_tx_local = threading.local()
         self._pg_conn_last_used: dict[int, float] = {}
         self._pg_idle_check_seconds = 20.0
+
+        is_vercel = _is_vercel_runtime()
+        default_min = 0 if is_vercel else 1
+        default_max = 2 if is_vercel else 5
+        if min_size is not None:
+            resolved_min = max(0, int(min_size))
+        else:
+            raw_min = os.getenv("DB_POOL_MIN_SIZE", "").strip()
+            try:
+                resolved_min = max(0, int(raw_min)) if raw_min else default_min
+            except ValueError:
+                resolved_min = default_min
+        if max_size is not None:
+            resolved_max = max(1, int(max_size))
+        else:
+            raw_max = os.getenv("DB_POOL_MAX_SIZE", "").strip()
+            try:
+                resolved_max = max(1, int(raw_max)) if raw_max else default_max
+            except ValueError:
+                resolved_max = default_max
+        if resolved_max < resolved_min:
+            resolved_max = max(1, resolved_min)
+        self._pool_min_size = resolved_min
+        self._pool_max_size = resolved_max
+
+        if statement_timeout_ms is not None:
+            parsed_timeout = int(statement_timeout_ms)
+            self._statement_timeout_ms: Optional[int] = parsed_timeout if parsed_timeout > 0 else None
+        else:
+            raw_timeout = os.getenv("DB_STATEMENT_TIMEOUT_MS", "").strip()
+            if raw_timeout:
+                try:
+                    parsed_timeout = int(raw_timeout)
+                    self._statement_timeout_ms = parsed_timeout if parsed_timeout > 0 else None
+                except ValueError:
+                    self._statement_timeout_ms = None
+            else:
+                self._statement_timeout_ms = None
 
         if self.is_postgres:
             if psycopg is None:
@@ -931,21 +1022,6 @@ class Database:
                     "autocommit": True,
                     "prepare_threshold": None,
                 }
-                is_vercel = _is_vercel_runtime()
-                default_min = 0 if is_vercel else 1
-                default_max = 2 if is_vercel else 5
-                raw_min = os.getenv("DB_POOL_MIN_SIZE", "").strip()
-                raw_max = os.getenv("DB_POOL_MAX_SIZE", "").strip()
-                try:
-                    min_size = max(0, int(raw_min)) if raw_min else default_min
-                except ValueError:
-                    min_size = default_min
-                try:
-                    max_size = max(1, int(raw_max)) if raw_max else default_max
-                except ValueError:
-                    max_size = default_max
-                if max_size < min_size:
-                    max_size = max(1, min_size)
                 check_fn = getattr(ConnectionPool, "check_connection", None)
 
                 def _idle_gated_check(conn: Any) -> None:
@@ -962,8 +1038,8 @@ class Database:
 
                 pool_args: dict[str, Any] = {
                     "conninfo": self._pg_url,
-                    "min_size": min_size,
-                    "max_size": max_size,
+                    "min_size": resolved_min,
+                    "max_size": resolved_max,
                     "timeout": 5.0,
                     "max_idle": 30 if is_vercel else 90,
                     "max_lifetime": 180 if is_vercel else 240,
@@ -1012,9 +1088,32 @@ class Database:
             conn.execute("PRAGMA busy_timeout = 5000;")
             conn.execute("PRAGMA synchronous = NORMAL;")
             if self._sqlite_path != ":memory:":
-                conn.execute("PRAGMA journal_mode = WAL;")
+                mode_row = conn.execute("PRAGMA journal_mode = WAL;").fetchone()
+                mode = str(mode_row[0]).lower() if mode_row and mode_row[0] is not None else ""
+                self._sqlite_wal_active = mode == "wal"
+            else:
+                self._sqlite_wal_active = False
             self._sqlite_conn = conn
         return self._sqlite_conn
+
+    def _get_sqlite_read_conn(self) -> sqlite3.Connection:
+        conn = getattr(self._sqlite_read_local, "conn", None)
+        if conn is not None:
+            return conn
+        conn = sqlite3.connect(
+            self._sqlite_path,
+            check_same_thread=False,
+            timeout=5.0,
+            isolation_level=None,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("PRAGMA query_only = ON;")
+        self._sqlite_read_local.conn = conn
+        with self._lock:
+            self._sqlite_read_conns.append(conn)
+        return conn
 
     def select_for_update(self, sql: str, *, of: Optional[str] = None) -> str:
         """Return SQL with `FOR UPDATE` (or `FOR UPDATE OF <table>`) on PostgreSQL."""
@@ -1040,6 +1139,14 @@ class Database:
                 finally:
                     raw.close()
         else:
+            if self._sqlite_path != ":memory:":
+                if self._sqlite_conn is None:
+                    with self._lock:
+                        self._get_sqlite_conn()
+                if self._sqlite_wal_active and getattr(self._sqlite_tx_local, "depth", 0) == 0:
+                    read_conn = self._get_sqlite_read_conn()
+                    yield DBConnection(read_conn, "sqlite")
+                    return
             with self._lock:
                 raw = self._get_sqlite_conn()
                 yield DBConnection(raw, "sqlite")
@@ -1047,12 +1154,15 @@ class Database:
     @contextmanager
     def transaction(self) -> Iterator[DBConnection]:
         """Yield a transactional DB connection (`BEGIN IMMEDIATE` on SQLite, ACID tx on Postgres)."""
+        timeout_ms = getattr(self, "_statement_timeout_ms", None)
         if self.is_postgres:
             if self._pg_pool is not None:
                 with self._pg_pool.connection(timeout=5.0) as raw:
                     db_conn = DBConnection(raw, "postgres")
                     try:
                         with raw.transaction():
+                            if timeout_ms is not None and timeout_ms > 0:
+                                raw.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
                             yield db_conn
                     except DatabaseError:
                         raise
@@ -1068,6 +1178,8 @@ class Database:
                 db_conn = DBConnection(raw, "postgres")
                 try:
                     with raw.transaction():
+                        if timeout_ms is not None and timeout_ms > 0:
+                            raw.execute(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
                         yield db_conn
                 except DatabaseError:
                     raise
@@ -1084,11 +1196,14 @@ class Database:
                 nested = raw.in_transaction
                 sp_name = ""
                 if nested:
-                    self._savepoint_seq += 1
-                    sp_name = f"sp_{self._savepoint_seq}"
+                    seq = next(_SAVEPOINT_SEQ)
+                    self._savepoint_seq = seq
+                    sp_name = f"sp_{seq}"
                     raw.execute(f"SAVEPOINT {sp_name};")
                 else:
                     raw.execute("BEGIN IMMEDIATE;")
+                prev_depth = getattr(self._sqlite_tx_local, "depth", 0)
+                self._sqlite_tx_local.depth = prev_depth + 1
                 try:
                     yield db_conn
                     if nested:
@@ -1107,6 +1222,8 @@ class Database:
                     if isinstance(exc, sqlite3.Error) and not isinstance(exc, DatabaseError):
                         raise _map_db_exception(exc, "sqlite") from exc
                     raise
+                finally:
+                    self._sqlite_tx_local.depth = prev_depth
 
     def _resolve_postgres_schema(self, postgres_schema_sql: Optional[str]) -> str:
         if postgres_schema_sql is not None:
@@ -1465,6 +1582,14 @@ class Database:
             finally:
                 self._pg_pool = None
         with self._lock:
+            for read_conn in self._sqlite_read_conns:
+                try:
+                    read_conn.close()
+                except sqlite3.Error:
+                    pass
+            self._sqlite_read_conns.clear()
+            self._sqlite_read_local = threading.local()
+            self._sqlite_wal_active = False
             if self._sqlite_conn is not None:
                 try:
                     self._sqlite_conn.close()

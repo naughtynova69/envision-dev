@@ -23,6 +23,10 @@ let refreshAfterSeconds = 30;
 let secondsRemaining = 30;
 let countdownTimerId = null;
 let isRefreshingQr = false;
+let qrErrorRetryCount = 0;
+
+const QR_RETRY_BASE_S = 5;
+const QR_RETRY_MAX_S = 40;
 
 function showError(message) {
   errorBox.textContent = message;
@@ -51,8 +55,10 @@ function updateCountdownUI() {
 
 function renderQrPass(qrData) {
   currentQrPass = qrData;
+  qrErrorRetryCount = 0;
   refreshAfterSeconds = Math.max(5, Number(qrData.refresh_after_s || 30));
-  secondsRemaining = refreshAfterSeconds;
+  const negativeJitter = Math.floor(Math.random() * 3); // 0-2s negative jitter
+  secondsRemaining = Math.max(5, refreshAfterSeconds - negativeJitter);
 
   document.getElementById("student-name").textContent = qrData.student_name || "—";
   document.getElementById("college-name").textContent = qrData.college_name || "—";
@@ -62,6 +68,13 @@ function renderQrPass(qrData) {
 
   setQrStatus("ROTATING LIVE", "winner");
   updateCountdownUI();
+}
+
+function getNextRetryDelaySeconds() {
+  const baseDelay = Math.min(QR_RETRY_MAX_S, QR_RETRY_BASE_S * Math.pow(2, qrErrorRetryCount));
+  qrErrorRetryCount += 1;
+  const jitterFactor = 0.8 + Math.random() * 0.4; // +/-20% jitter
+  return Math.min(QR_RETRY_MAX_S, Math.max(4, Math.round(baseDelay * jitterFactor)));
 }
 
 async function refreshQrPass(manual = false) {
@@ -82,7 +95,7 @@ async function refreshQrPass(manual = false) {
   } catch (err) {
     setQrStatus("RETRYING", "warning");
     showError(err?.toDisplayString ? err.toDisplayString() : err?.message || "Unable to refresh QR pass");
-    secondsRemaining = 5;
+    secondsRemaining = getNextRetryDelaySeconds();
     updateCountdownUI();
   } finally {
     isRefreshingQr = false;

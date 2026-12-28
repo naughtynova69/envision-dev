@@ -13,8 +13,16 @@ let latestSnapshot = null;
 let velocityMetric = "points"; // "points" | "count"
 let eventSource = null;
 let fallbackPollTimerId = null;
+let isPollingActive = false;
+let sseReconnectTimerId = null;
+let sseReconnectAttempts = 0;
+let lastSseAttemptAt = 0;
 let isServerlessPolling = false;
 let isUnloading = false;
+
+const POLL_INTERVAL_BASE_MS = 10000;
+const SSE_RECONNECT_BASE_MS = 2000;
+const SSE_RECONNECT_MAX_MS = 30000;
 
 const errorBox = document.getElementById("home-error");
 const sseStatusPill = document.getElementById("sse-status-pill");
@@ -27,6 +35,7 @@ const winnerScore = document.getElementById("winner-score");
 const leaderboardContainer = document.getElementById("leaderboard-chart-container");
 const leaderboardReadout = document.getElementById("leaderboard-readout");
 const leaderboardTableBody = document.getElementById("leaderboard-table-tbody");
+const leaderboardLeaderPill = document.getElementById("leaderboard-leader-pill");
 
 const velocityContainer = document.getElementById("velocity-chart-container");
 const velocityReadout = document.getElementById("velocity-readout");
@@ -81,18 +90,32 @@ function renderWinnerBanner(winnerStatus) {
 
   if (w.status === "winner_declared" && w.winning_college) {
     const c = w.winning_college;
-    winnerTitle.textContent = `${c.college_name} (${c.college_code}) — Rank #${c.rank}`;
-    winnerSubtitle.textContent = `${c.total_participating_students} participating students across ${c.total_game_participations} validated game entries.`;
-    winnerScore.textContent = `${Number(w.highest_points || 0).toLocaleString()} PTS`;
+    const leaderCode = c.college_code || c.college_name || "LEADER";
+    const highestPts = Number(w.highest_points || 0);
+    winnerTitle.textContent = `${c.college_name} (${c.college_code}) — Rank #${Number(c.rank)}`;
+    winnerSubtitle.textContent = `${Number(c.total_participating_students || 0)} participating students across ${Number(c.total_game_participations || 0)} validated game entries.`;
+    winnerScore.textContent = `${highestPts.toLocaleString()} PTS`;
+    if (leaderboardLeaderPill) {
+      leaderboardLeaderPill.className = "pill pill-winner";
+      leaderboardLeaderPill.textContent = `RANK #1 // ${leaderCode} (${highestPts.toLocaleString()} PTS)`;
+    }
     return;
   }
 
   if (w.status === "tie") {
     winnerBanner.classList.add("is-tie");
-    const names = (w.tied_colleges || []).map((c) => `${c.college_name} (${c.college_code})`).join(" vs ");
+    const tiedList = Array.isArray(w.tied_colleges) ? w.tied_colleges : [];
+    const names = tiedList.map((c) => `${c.college_name} (${c.college_code})`).join(" vs ");
+    const highestPts = Number(w.highest_points || 0);
     winnerTitle.textContent = `Tie at #1: ${names || "Multiple Colleges"}`;
     winnerSubtitle.textContent = `${w.message || "Colleges are tied."} ${w.tie_breaking_rule || ""}`.trim();
-    winnerScore.textContent = `${Number(w.highest_points || 0).toLocaleString()} PTS`;
+    winnerScore.textContent = `${highestPts.toLocaleString()} PTS`;
+    if (leaderboardLeaderPill) {
+      leaderboardLeaderPill.className = "pill pill-warning";
+      leaderboardLeaderPill.textContent = tiedList.length > 1
+        ? `TIE AT #1 (${tiedList.length} COLLEGES)`
+        : "TIE AT #1";
+    }
     return;
   }
 
@@ -100,6 +123,10 @@ function renderWinnerBanner(winnerStatus) {
   winnerTitle.textContent = "No College Points Recorded Yet";
   winnerSubtitle.textContent = w.message || "Points appear here live as volunteers verify student QR passes.";
   winnerScore.textContent = "0 PTS";
+  if (leaderboardLeaderPill) {
+    leaderboardLeaderPill.className = "pill pill-neutral";
+    leaderboardLeaderPill.textContent = "AWAITING POINTS";
+  }
 }
 
 function renderLeaderboardChart(colleges) {
@@ -149,7 +176,10 @@ function renderLeaderboardChart(colleges) {
 
   const bars = list
     .map((c, idx) => {
+      const rankNum = Number(c.rank || idx + 1);
       const pts = Number(c.total_points || 0);
+      const studentCount = Number(c.total_participating_students || 0);
+      const partCount = Number(c.total_game_participations || 0);
       const isLeader = topScore > 0 && pts === topScore;
       const y = topPad + idx * rowH;
       const barW = pts > 0 ? Math.max(8, (pts / maxPoints) * barMaxW) : 2;
@@ -157,9 +187,9 @@ function renderLeaderboardChart(colleges) {
       const textFill = isLeader ? "#CCFF00" : "#F4F4F8";
       const scoreFill = isLeader ? "#CCFF00" : "#00F0FF";
       const filterAttr = isLeader && pts > 0 ? ' filter="url(#lb-glow-leader)"' : "";
-      const rankPrefix = isLeader ? `#${c.rank} [LEAD]` : `#${c.rank}`;
+      const rankPrefix = isLeader ? `#${rankNum} [LEAD]` : `#${rankNum}`;
       const labelText = `${rankPrefix} ${truncateLabel(c.college_code || c.college_name, 14)}`;
-      const aria = `Rank ${c.rank}, ${c.college_name}, ${pts} points, ${c.total_participating_students} students, ${c.total_game_participations} participations`;
+      const aria = `Rank ${rankNum}, ${c.college_name}, ${pts} points, ${studentCount} students, ${partCount} participations`;
 
       return `
         <g
@@ -167,7 +197,7 @@ function renderLeaderboardChart(colleges) {
           role="listitem"
           tabindex="0"
           data-chart="leaderboard"
-          data-index="${idx}"
+          data-index="${Number(idx)}"
           aria-label="${escapeHtml(aria)}"
         >
           <text x="${labelX - 10}" y="${y + 18}" fill="${textFill}" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="${isLeader ? "700" : "500"}" text-anchor="end">${escapeHtml(labelText)}</text>
@@ -290,14 +320,16 @@ function renderVelocityChart(velocity) {
   const nodes = points
     .map((p) => {
       const timeLabel = formatBucketLabel(p.item.bucket);
-      const aria = `${timeLabel}: ${p.item.count} entries, ${p.item.points} points`;
+      const entryCount = Number(p.item.count || 0);
+      const pointCount = Number(p.item.points || 0);
+      const aria = `${timeLabel}: ${entryCount} entries, ${pointCount} points`;
       return `
         <g
           class="chart-bar-group"
           role="listitem"
           tabindex="0"
           data-chart="velocity"
-          data-index="${p.idx}"
+          data-index="${Number(p.idx)}"
           aria-label="${escapeHtml(aria)}"
         >
           <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="12" fill="transparent" />
@@ -402,7 +434,7 @@ function renderTurnoutChart(turnout, statusBreakdown) {
           role="listitem"
           tabindex="0"
           data-chart="turnout"
-          data-index="${idx}"
+          data-index="${Number(idx)}"
           aria-label="${escapeHtml(aria)}"
         >
           <text x="${labelX - 8}" y="${y + 16}" fill="#F4F4F8" font-family="'JetBrains Mono', monospace" font-size="11" text-anchor="end">${escapeHtml(truncateLabel(g.game_name, 16))}</text>
@@ -440,6 +472,13 @@ function renderTurnoutChart(turnout, statusBreakdown) {
 
 function renderSnapshot(snapshot) {
   if (!snapshot) return;
+  if (latestSnapshot?.generated_at && snapshot.generated_at) {
+    const prevMs = Date.parse(latestSnapshot.generated_at);
+    const nextMs = Date.parse(snapshot.generated_at);
+    if (!Number.isNaN(prevMs) && !Number.isNaN(nextMs) && nextMs < prevMs) {
+      return;
+    }
+  }
   latestSnapshot = snapshot;
   hideError();
   renderKpis(snapshot);
@@ -510,35 +549,89 @@ async function loadSnapshot(notifyToast = false) {
   }
 }
 
-function stopSnapshotFallbackPolling() {
+function jitteredDelay(baseMs, spread = 0.2, maxMs = Infinity) {
+  const factor = 1 - spread + Math.random() * (spread * 2);
+  return Math.min(maxMs, Math.max(500, Math.round(baseMs * factor)));
+}
+
+function clearFallbackPollTimer() {
   if (fallbackPollTimerId) {
-    clearInterval(fallbackPollTimerId);
+    clearTimeout(fallbackPollTimerId);
     fallbackPollTimerId = null;
   }
 }
 
+function stopSnapshotFallbackPolling() {
+  isPollingActive = false;
+  clearFallbackPollTimer();
+}
+
+function scheduleNextPoll() {
+  clearFallbackPollTimer();
+  if (isUnloading || !isPollingActive || document.hidden) return;
+  const delayMs = jitteredDelay(POLL_INTERVAL_BASE_MS, 0.2);
+  fallbackPollTimerId = setTimeout(async () => {
+    fallbackPollTimerId = null;
+    if (isUnloading || !isPollingActive || document.hidden) return;
+    await loadSnapshot(false);
+    scheduleNextPoll();
+  }, delayMs);
+}
+
 function startSnapshotFallbackPolling() {
-  if (isUnloading || fallbackPollTimerId) return;
-  fallbackPollTimerId = setInterval(() => {
-    if (!isUnloading) {
-      loadSnapshot(false);
-    }
-  }, 10000);
+  if (isUnloading) return;
+  isPollingActive = true;
+  if (document.hidden || fallbackPollTimerId) return;
+  scheduleNextPoll();
+}
+
+function clearSseReconnectTimer() {
+  if (sseReconnectTimerId) {
+    clearTimeout(sseReconnectTimerId);
+    sseReconnectTimerId = null;
+  }
 }
 
 function closeStream() {
   stopSnapshotFallbackPolling();
+  clearSseReconnectTimer();
   if (eventSource) {
     eventSource.close();
     eventSource = null;
   }
 }
 
+function scheduleSseReconnect() {
+  clearSseReconnectTimer();
+  if (isUnloading || isServerlessPolling) return;
+
+  setSseStatus("SNAPSHOT FALLBACK", "warning");
+  startSnapshotFallbackPolling();
+
+  if (document.hidden) return;
+
+  const baseDelay = Math.min(
+    SSE_RECONNECT_MAX_MS,
+    SSE_RECONNECT_BASE_MS * Math.pow(2, sseReconnectAttempts)
+  );
+  sseReconnectAttempts += 1;
+  const delayMs = jitteredDelay(baseDelay, 0.2, SSE_RECONNECT_MAX_MS);
+
+  sseReconnectTimerId = setTimeout(() => {
+    sseReconnectTimerId = null;
+    if (isUnloading || isServerlessPolling || document.hidden) return;
+    connectLiveStream();
+  }, delayMs);
+}
+
 function connectLiveStream() {
+  clearSseReconnectTimer();
   if (eventSource) {
     eventSource.close();
     eventSource = null;
   }
+  if (isUnloading || isServerlessPolling || document.hidden) return;
+
   const token = getToken();
   if (!token) return;
 
@@ -548,18 +641,23 @@ function connectLiveStream() {
     return;
   }
 
+  lastSseAttemptAt = Date.now();
   const streamUrl = `/api/live/graph-stream?token=${encodeURIComponent(token)}`;
   const es = new EventSource(streamUrl, { withCredentials: true });
   eventSource = es;
 
   es.addEventListener("open", () => {
     if (isServerlessPolling) return;
+    sseReconnectAttempts = 0;
+    clearSseReconnectTimer();
     stopSnapshotFallbackPolling();
     setSseStatus("STREAM LIVE", "winner");
   });
 
   es.addEventListener("graph_update", (event) => {
     if (isServerlessPolling) return;
+    sseReconnectAttempts = 0;
+    clearSseReconnectTimer();
     stopSnapshotFallbackPolling();
     setSseStatus("STREAM LIVE", "winner");
     try {
@@ -572,6 +670,7 @@ function connectLiveStream() {
 
   es.addEventListener("heartbeat", (event) => {
     if (isServerlessPolling) return;
+    sseReconnectAttempts = 0;
     setSseStatus("STREAM LIVE", "winner");
     try {
       const data = JSON.parse(event.data);
@@ -583,6 +682,7 @@ function connectLiveStream() {
 
   es.addEventListener("serverless_polling", () => {
     isServerlessPolling = true;
+    sseReconnectAttempts = 0;
     closeStream();
     setSseStatus("LIVE POLLING", "winner");
     startSnapshotFallbackPolling();
@@ -594,10 +694,32 @@ function connectLiveStream() {
       eventSource = null;
     }
     if (isUnloading || isServerlessPolling) return;
-    setSseStatus("SNAPSHOT FALLBACK", "warning");
-    startSnapshotFallbackPolling();
+    scheduleSseReconnect();
   });
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (isUnloading) return;
+  if (document.hidden) {
+    clearFallbackPollTimer();
+    clearSseReconnectTimer();
+    return;
+  }
+
+  if (isPollingActive && !fallbackPollTimerId) {
+    loadSnapshot(false).finally(() => {
+      scheduleNextPoll();
+    });
+  }
+
+  if (!isServerlessPolling && !eventSource && !sseReconnectTimerId) {
+    if (sseReconnectAttempts === 0 || Date.now() - lastSseAttemptAt >= SSE_RECONNECT_MAX_MS) {
+      connectLiveStream();
+    } else {
+      scheduleSseReconnect();
+    }
+  }
+});
 
 window.addEventListener("pagehide", () => {
   isUnloading = true;
@@ -620,19 +742,19 @@ async function bootstrap() {
     renderSnapshot(cachedSnapshot);
   }
 
-  const [health] = await Promise.all([
-    apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null),
-    loadSnapshot(false),
-  ]);
+  const snapshotPromise = loadSnapshot(false);
+  const health = await apiFetch("/api/health", { skipAuthRefresh: true }).catch(() => null);
 
   if (health?.serverless_polling === true) {
     isServerlessPolling = true;
     setSseStatus("LIVE POLLING", "winner");
     startSnapshotFallbackPolling();
+    await snapshotPromise;
     return;
   }
 
   connectLiveStream();
+  await snapshotPromise;
 }
 
 bootstrap();

@@ -68,6 +68,27 @@ const NAV_ITEMS = [
 ];
 
 let toastRegionEl = null;
+let shellAbortController = null;
+
+const DRAWER_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(container.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR)).filter((el) => {
+    if (el.hasAttribute("disabled") || el.closest("[hidden], .hidden")) return false;
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      if (window.getComputedStyle(el).visibility === "hidden") return false;
+    }
+    return el.getClientRects().length > 0;
+  });
+}
 
 function refreshFxInteractions() {
   try {
@@ -128,6 +149,12 @@ export function initAppShell({
   onAuditModeChange = null,
   showRefresh = true,
 } = {}) {
+  if (shellAbortController) {
+    shellAbortController.abort();
+  }
+  shellAbortController = new AbortController();
+  const { signal } = shellAbortController;
+
   const user = getCurrentUserMeta() || { full_name: "Authenticated User", role: "student" };
   const role = String(user.role || "").toLowerCase();
   const isAdmin = role === "admin";
@@ -308,50 +335,84 @@ export function initAppShell({
     }
   }
 
-  triggerBtn.addEventListener("click", () => {
-    if (drawerEl.classList.contains("is-open")) {
-      closeDrawer(true);
-    } else {
-      openDrawer();
-    }
-  });
-  closeBtn.addEventListener("click", () => closeDrawer(true));
-  drawerBackdrop.addEventListener("click", () => closeDrawer(true));
+  triggerBtn.addEventListener(
+    "click",
+    () => {
+      if (drawerEl.classList.contains("is-open")) {
+        closeDrawer(true);
+      } else {
+        openDrawer();
+      }
+    },
+    { signal }
+  );
+  closeBtn.addEventListener("click", () => closeDrawer(true), { signal });
+  drawerBackdrop.addEventListener("click", () => closeDrawer(true), { signal });
 
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && drawerEl.classList.contains("is-open")) {
-      event.preventDefault();
-      closeDrawer(true);
-    }
-  });
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (!drawerEl.classList.contains("is-open")) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeDrawer(true);
+        return;
+      }
+      if (event.key === "Tab") {
+        const focusables = getFocusableElements(drawerEl);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey) {
+          if (!drawerEl.contains(active) || active === first) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!drawerEl.contains(active) || active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    },
+    { signal }
+  );
 
   // 4. Logout buttons
-  document.getElementById("nav-logout-btn").addEventListener("click", () => logout());
-  document.getElementById("drawer-logout-btn").addEventListener("click", () => logout());
+  document.getElementById("nav-logout-btn").addEventListener("click", () => logout(), { signal });
+  document.getElementById("drawer-logout-btn").addEventListener("click", () => logout(), { signal });
 
   // 5. Refresh button with in-flight debounce
   const refreshBtn = document.getElementById("nav-refresh-btn");
   let refreshInFlight = false;
   if (refreshBtn) {
-    refreshBtn.addEventListener("click", async () => {
-      if (refreshInFlight) return;
-      refreshInFlight = true;
-      refreshBtn.disabled = true;
-      const labelSpan = refreshBtn.querySelector("span");
-      if (labelSpan) labelSpan.textContent = "Refreshing...";
-      try {
-        await refreshAuditMode();
-        if (typeof onRefresh === "function") {
-          await onRefresh();
+    refreshBtn.addEventListener(
+      "click",
+      async () => {
+        if (refreshInFlight) return;
+        refreshInFlight = true;
+        refreshBtn.disabled = true;
+        const labelSpan = refreshBtn.querySelector("span");
+        if (labelSpan) labelSpan.textContent = "Refreshing...";
+        try {
+          invalidateHealthCache();
+          await refreshAuditMode(true);
+          if (typeof onRefresh === "function") {
+            await onRefresh();
+          }
+        } catch (err) {
+          showToast(err?.message || "Refresh failed", "error");
+        } finally {
+          refreshInFlight = false;
+          refreshBtn.disabled = false;
+          if (labelSpan) labelSpan.textContent = "Refresh";
         }
-      } catch (err) {
-        showToast(err?.message || "Refresh failed", "error");
-      } finally {
-        refreshInFlight = false;
-        refreshBtn.disabled = false;
-        if (labelSpan) labelSpan.textContent = "Refresh";
-      }
-    });
+      },
+      { signal }
+    );
   }
 
   // 6. Backend-synced Audit Mode badge / toggle
@@ -422,15 +483,28 @@ export function initAppShell({
     );
   }
 
-  async function refreshAuditMode() {
+  async function refreshAuditMode(forceFresh = false) {
+    const force = Boolean(
+      typeof forceFresh === "object" && forceFresh !== null ? forceFresh.force : forceFresh
+    );
     try {
-      const health = await apiFetch("/api/health", { method: "GET", skipAuthRefresh: true });
+      if (force) {
+        invalidateHealthCache();
+      }
+      const health = await apiFetch("/api/health", {
+        method: "GET",
+        skipAuthRefresh: true,
+        bypassDedupe: force,
+      });
       if (health && health.audit_mode) {
         setAuditModeUI(health.audit_mode);
         return health.audit_mode;
       }
       if (isAdmin) {
-        const state = await apiFetch("/api/admin/system/audit-mode", { method: "GET" });
+        const state = await apiFetch("/api/admin/system/audit-mode", {
+          method: "GET",
+          bypassDedupe: force,
+        });
         setAuditModeUI(state);
         return state;
       }
@@ -442,7 +516,9 @@ export function initAppShell({
   }
 
   if (isAdmin) {
-    auditBtn.addEventListener("click", async () => {
+    auditBtn.addEventListener(
+      "click",
+      async () => {
       if (auditToggleInFlight) return;
       auditToggleInFlight = true;
       auditBtn.disabled = true;
@@ -470,7 +546,9 @@ export function initAppShell({
         auditToggleInFlight = false;
         auditBtn.disabled = false;
       }
-    });
+    },
+    { signal }
+  );
   }
 
   // Bind micro-interactions on dynamically mounted topbar/drawer controls

@@ -27,11 +27,11 @@ const PRECACHE_URLS = [
   "/reset",
   "/favicon.ico",
   "/static/css/app.min.css",
-  "/static/css/vip-pass.css",
   "/static/css/intro.css",
   "/static/css/student-gz06.css",
   "/static/js/api.js",
   "/static/js/nav.js",
+  "/static/js/challenge.js",
   "/static/js/login.js",
   "/static/js/signup.js",
   "/static/js/home.js",
@@ -41,10 +41,11 @@ const PRECACHE_URLS = [
   "/static/js/admin.js",
   "/static/js/reset.js",
   "/static/js/qr.js",
-  "/static/js/effects3d.js",
   "/static/js/intro.js",
   "/static/js/fx/boot.js",
   "/static/js/fx/interactions.js",
+  "/static/js/fx/loader.js",
+  "/static/vendor/jsqr.min.js",
 ];
 
 function isCacheableRequest(request, url) {

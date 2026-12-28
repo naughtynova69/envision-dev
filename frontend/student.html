@@ -374,10 +374,9 @@
 
     <div class="bento-grid pass-bento-stage">
       <section
+        id="section-scanner"
         class="bento-span-7 bento-card card card-featured-primary pass-holo-card"
         aria-labelledby="qr-heading"
-        data-tilt
-        data-cursor="SCAN"
       >
         <div>
           <div class="pass-serial-strip">
@@ -393,7 +392,7 @@
 
         <div class="qr-stage">
           <div class="pass-qr-cradle">
-            <div class="qr-box">
+            <div class="qr-box" data-cursor="SCAN">
               <div id="qr-svg-container"></div>
               <div id="qr-token-text" class="qr-token-text">—</div>
             </div>
@@ -430,6 +429,7 @@
       </section>
 
       <section
+        id="section-profile"
         class="bento-span-5 bento-card card pass-identity-card"
         aria-labelledby="profile-heading"
         data-tilt
@@ -496,7 +496,7 @@
       </div>
     </div>
 
-    <section class="bento-card card pass-history-card" aria-labelledby="history-heading" data-reveal>
+    <section id="section-history" class="bento-card card pass-history-card" aria-labelledby="history-heading" data-reveal>
       <div class="kicker">03 // PERSONAL LEDGER</div>
       <div class="card-header">
         <h2 id="history-heading">My Participation History</h2>

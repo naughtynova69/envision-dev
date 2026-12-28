@@ -20,7 +20,7 @@ const HTML_PAGES = [
 ];
 
 const CSS_BUNDLE_ORDER = ["tokens.css", "styles.css", "motion.css", "theme-override.css"];
-const EXTRA_CSS_FILES = ["vip-pass.css", "intro.css", "student-gz06.css"];
+const EXTRA_CSS_FILES = ["intro.css", "student-gz06.css"];
 
 const FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
@@ -39,6 +39,30 @@ function walkFiles(dir) {
     }
   }
   return results.sort();
+}
+
+function computeStaticAssetHashes() {
+  const assetHashes = new Map();
+  for (const file of walkFiles(PUBLIC_STATIC)) {
+    if (!/\.(css|js)$/.test(file)) continue;
+    const rel = path.relative(PUBLIC_STATIC, file).replaceAll("\\", "/");
+    const webPath = `/static/${rel}`;
+    const digest = crypto.createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 10);
+    assetHashes.set(webPath, digest);
+  }
+  return assetHashes;
+}
+
+function rewriteHtmlAssetRefs(html, assetHashes) {
+  return html.replace(/<(?:link|script)\b[^>]*>/gi, (tag) =>
+    tag.replace(
+      /\b(href|src)=(["'])(\/static\/[^"'?#]+\.(?:css|js))(?:\?[^"']*)?\2/gi,
+      (attrMatch, attr, quote, webPath) => {
+        const fileHash = assetHashes.get(webPath);
+        return fileHash ? `${attr}=${quote}${webPath}?v=${fileHash}${quote}` : attrMatch;
+      }
+    )
+  );
 }
 
 async function build() {
@@ -95,7 +119,16 @@ async function build() {
   // 4. Copy vendor ESM bundles verbatim (already minified)
   cpSync(path.join(FRONTEND, "vendor"), path.join(PUBLIC_STATIC, "vendor"), { recursive: true });
 
-  // 5. Hash emitted public/ CSS + JS + HTML for content-versioned Service Worker cache busting
+  // 5. Compute per-file SHA-256 hashes (10 hex chars) and rewrite public/*.html static asset URLs with ?v=<hash>
+  const assetHashes = computeStaticAssetHashes();
+  for (const page of HTML_PAGES) {
+    const htmlPath = path.join(PUBLIC, page);
+    const htmlRaw = readFileSync(htmlPath, "utf8");
+    const htmlVersioned = rewriteHtmlAssetRefs(htmlRaw, assetHashes);
+    writeFileSync(htmlPath, htmlVersioned, "utf8");
+  }
+
+  // 6. Hash emitted public/ CSS + JS + HTML + favicon for content-versioned Service Worker cache busting
   const hash = crypto.createHash("sha256");
   const hashTargets = walkFiles(PUBLIC).filter((f) => /\.(css|js|html|ico)$/.test(f));
   for (const file of hashTargets) {
@@ -108,17 +141,24 @@ async function build() {
     "__SW_BUILD_HASH__",
     swBuildHash
   );
+  if (swSource.includes("__SW_BUILD_HASH__")) {
+    throw new Error("Failed to replace __SW_BUILD_HASH__ in frontend/sw.js");
+  }
   const swMin = await transform(swSource, {
     loader: "js",
     minify: true,
     format: "iife",
     target: "es2020",
   });
+  if (swMin.code.includes("__SW_BUILD_HASH__")) {
+    throw new Error("public/sw.js must not contain literal __SW_BUILD_HASH__");
+  }
   writeFileSync(path.join(PUBLIC, "sw.js"), swMin.code, "utf8");
 
   console.log(
     `Built app.min.css (${Buffer.byteLength(combinedCss, "utf8")}B -> ${Buffer.byteLength(minBundle.code, "utf8")}B), ` +
       `${jsFiles.length} JS modules (${rawJsBytes}B -> ${minJsBytes}B), ` +
+      `${assetHashes.size} hashed static assets, ` +
       `sw.js (hash=${swBuildHash}, ${Buffer.byteLength(swMin.code, "utf8")}B)`
   );
 }

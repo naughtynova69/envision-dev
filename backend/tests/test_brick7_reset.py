@@ -426,14 +426,14 @@ def test_reset_users_only_and_full_reset_with_totp_and_post_reset_ops(tmp_path: 
         assert reg.status_code == 201, reg.text
         _record_participation(client, "aarav@ait.edu", v1_headers, 1, "winner", "u-only-1")
 
-        # 1. Execute users_only reset with valid TOTP
+        # 1. Execute users_only reset with valid TOTP (step t-30s)
         u_reset = client.post(
             "/api/admin/reset/execute",
             headers=admin_headers,
             json={
                 "scope": "users_only",
                 "password": "Envision@2026",
-                "totp_code": generate_totp_code(totp_secret),
+                "totp_code": generate_totp_code(totp_secret, for_time=time.time() - 30),
                 "confirmation_phrase": "CONFIRM RESET USERS_ONLY",
             },
         )
@@ -480,12 +480,12 @@ def test_reset_users_only_and_full_reset_with_totp_and_post_reset_ops(tmp_path: 
         assert f_body["deleted_counts"]["games"] == 4
         assert (backup_dir / f_body["backup_filename"]).is_file()
 
-        # Root Admin preserved with same password & TOTP; audit_mode reset to disabled
+        # Root Admin preserved with same password & TOTP; audit_mode reset to disabled (next step t+30s, anti-replay safe)
         fresh_admin_headers = _login(
             client,
             "admin@envision.edu",
             password="Envision@2026",
-            totp_code=generate_totp_code(totp_secret),
+            totp_code=generate_totp_code(totp_secret, for_time=time.time() + 30),
         )
         ov_full = client.get("/api/admin/reset/overview", headers=fresh_admin_headers).json()
         assert ov_full["counts"]["students"] == 0

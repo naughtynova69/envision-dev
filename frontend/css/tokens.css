@@ -1,6 +1,6 @@
 /* ==========================================================================
    Envision 2026 — OpenDesigner Token System (Single Source of Truth)
-   Aesthetic: Obsidian Neo-Brutalism x Refractive Liquid Glassmorphism
+   Aesthetic: Clean Molten Blaze (#070404 × #FF3D00 × #FF8C00 × #FFD60A × #FF1744)
    Note: Load this stylesheet BEFORE styles.css and motion.css.
    ========================================================================== */
 
@@ -8,86 +8,94 @@
   color-scheme: dark;
 
   /* ---- Base & Surfaces ---- */
-  --bg-void: #020203;
-  --bg-obsidian: #050507;
-  --surface-1: #0B0B10;
-  --surface-2: #12121A;
-  --surface-3: #1A1A26;
+  --bg-void: #040202;
+  --bg-obsidian: #070404;
+  --void: #070404;
+  --void-2: #0F0807;
+  --surface-1: #0F0807;
+  --surface-2: #170C0A;
+  --surface-3: #22110E;
 
   /* ---- Liquid Glass & Specular Refraction ---- */
-  --glass-bg: rgba(18, 18, 28, 0.72);
-  --glass-bg-strong: rgba(11, 11, 16, 0.86);
-  --glass-bg-subtle: rgba(18, 18, 28, 0.44);
+  --glass-bg: rgba(20, 11, 10, 0.78);
+  --glass-bg-strong: rgba(14, 7, 6, 0.9);
+  --glass-bg-subtle: rgba(20, 11, 10, 0.48);
   --glass-blur: 10px;
   --glass-blur-heavy: 14px;
-  --glass-border: rgba(255, 255, 255, 0.12);
-  --glass-specular: rgba(255, 255, 255, 0.24);
-  --glass-specular-soft: rgba(255, 255, 255, 0.08);
+  --glass-border: rgba(255, 214, 10, 0.14);
+  --glass-specular: rgba(255, 214, 10, 0.26);
+  --glass-specular-soft: rgba(255, 140, 0, 0.1);
   --glass-specular-edge: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.26) 0%,
-    rgba(255, 255, 255, 0.06) 35%,
-    rgba(0, 240, 255, 0.08) 70%,
-    rgba(124, 58, 237, 0.12) 100%
+    rgba(255, 253, 247, 0.24) 0%,
+    rgba(255, 214, 10, 0.12) 35%,
+    rgba(255, 140, 0, 0.1) 70%,
+    rgba(255, 61, 0, 0.14) 100%
   );
-  --glass-highlight-top: inset 0 1px 0 0 rgba(255, 255, 255, 0.22);
-  --glass-inner-shadow: inset 0 -1px 0 0 rgba(255, 255, 255, 0.04);
+  --glass-highlight-top: inset 0 1px 0 0 rgba(255, 214, 10, 0.16);
+  --glass-inner-shadow: inset 0 -1px 0 0 rgba(255, 61, 0, 0.08);
   --glass-refract-sheen: radial-gradient(
     600px circle at var(--glare-x, 50%) var(--glare-y, 50%),
-    rgba(255, 255, 255, 0.18),
-    rgba(0, 240, 255, 0.08) 32%,
-    rgba(124, 58, 237, 0.06) 56%,
+    rgba(255, 214, 10, 0.18),
+    rgba(255, 140, 0, 0.1) 32%,
+    rgba(255, 61, 0, 0.08) 56%,
     transparent 72%
   );
 
   /* ---- Ambient Atmospheric Mesh ---- */
-  --aura-violet: rgba(124, 58, 237, 0.2);
-  --aura-cyan: rgba(0, 240, 255, 0.12);
-  --aura-lime: rgba(204, 255, 0, 0.09);
-  --grid-line: rgba(255, 255, 255, 0.035);
+  --aura-violet: rgba(255, 61, 0, 0.2);
+  --aura-cyan: rgba(255, 140, 0, 0.14);
+  --aura-lime: rgba(255, 214, 10, 0.1);
+  --grid-line: rgba(255, 214, 10, 0.035);
   --scroll-hue: 0deg;
 
-  /* ---- Electric Accents & Semantics ---- */
-  --accent-lime: #CCFF00;
-  --accent-lime-dim: rgba(204, 255, 0, 0.14);
-  --accent-lime-glow: rgba(204, 255, 0, 0.35);
-  --accent-lime-ink: #050507;
+  /* ---- Molten Blaze Accents & Semantics ---- */
+  --blaze: #FF3D00;
+  --amber: #FF8C00;
+  --gold: #FFD60A;
+  --crimson: #FF1744;
+  --emerald: #00E676;
 
-  --accent-violet: #7C3AED;
-  --accent-violet-dim: rgba(124, 58, 237, 0.16);
-  --accent-violet-glow: rgba(124, 58, 237, 0.4);
+  --accent-lime: #FFD60A;
+  --accent-lime-dim: rgba(255, 214, 10, 0.16);
+  --accent-lime-glow: rgba(255, 214, 10, 0.38);
+  --accent-lime-ink: #070404;
 
-  --accent-cyan: #00F0FF;
-  --accent-cyan-dim: rgba(0, 240, 255, 0.14);
-  --accent-cyan-glow: rgba(0, 240, 255, 0.36);
+  --accent-violet: #FF3D00;
+  --accent-violet-dim: rgba(255, 61, 0, 0.18);
+  --accent-violet-glow: rgba(255, 61, 0, 0.42);
 
-  --danger: #FF3366;
-  --danger-dim: rgba(255, 51, 102, 0.16);
-  --danger-glow: rgba(255, 51, 102, 0.35);
+  --accent-cyan: #FF8C00;
+  --accent-cyan-dim: rgba(255, 140, 0, 0.16);
+  --accent-cyan-glow: rgba(255, 140, 0, 0.36);
 
-  --warning: #FFB800;
-  --warning-dim: rgba(255, 184, 0, 0.16);
-  --warning-glow: rgba(255, 184, 0, 0.32);
+  --danger: #FF1744;
+  --danger-dim: rgba(255, 23, 68, 0.16);
+  --danger-glow: rgba(255, 23, 68, 0.35);
 
-  --success: #CCFF00;
-  --success-dim: rgba(204, 255, 0, 0.14);
+  --warning: #FF8C00;
+  --warning-dim: rgba(255, 140, 0, 0.16);
+  --warning-glow: rgba(255, 140, 0, 0.32);
+
+  --success: #00E676;
+  --success-dim: rgba(0, 230, 118, 0.16);
 
   /* ---- Ink / Text ---- */
-  --text-primary: #F4F4F8;
-  --text-secondary: #9CA3AF;
-  --text-muted: #6B7280;
-  --text-inverse: #050507;
+  --text-primary: #FFFDF7;
+  --text-secondary: #C2A89C;
+  --text-muted: #7F6358;
+  --text-inverse: #070404;
 
   /* ---- Neo-Brutalist Razor Borders ---- */
   --border-width-razor: 1px;
   --border-width-brutal: 2px;
-  --border-subtle: 1px solid rgba(255, 255, 255, 0.08);
-  --border-hard: 1px solid rgba(255, 255, 255, 0.16);
-  --border-lime: 1px solid rgba(204, 255, 0, 0.55);
-  --border-violet: 1px solid rgba(124, 58, 237, 0.55);
-  --border-cyan: 1px solid rgba(0, 240, 255, 0.55);
-  --border-danger: 1px solid rgba(255, 51, 102, 0.55);
-  --border-warning: 1px solid rgba(255, 184, 0, 0.55);
+  --border-subtle: 1px solid rgba(255, 140, 0, 0.12);
+  --border-hard: 1px solid rgba(255, 140, 0, 0.3);
+  --border-lime: 1px solid rgba(255, 214, 10, 0.58);
+  --border-violet: 1px solid rgba(255, 61, 0, 0.58);
+  --border-cyan: 1px solid rgba(255, 140, 0, 0.58);
+  --border-danger: 1px solid rgba(255, 23, 68, 0.6);
+  --border-warning: 1px solid rgba(255, 140, 0, 0.58);
 
   /* ---- Typography ---- */
   --font-display: "Syne", "Space Grotesk", sans-serif;
@@ -155,18 +163,18 @@
   --radius-2xl: 24px;
   --radius-pill: 9999px;
 
-  /* ---- Shadows & Neon Glows ---- */
+  /* ---- Shadows & Molten Glows ---- */
   --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.48);
   --shadow-elevated: 0 24px 64px rgba(0, 0, 0, 0.68);
   --shadow-glass: 0 20px 50px rgba(0, 0, 0, 0.55), var(--glass-highlight-top), var(--glass-inner-shadow);
-  --shadow-brutal-sm: 3px 3px 0 rgba(204, 255, 0, 0.85);
-  --shadow-brutal-md: 5px 5px 0 rgba(204, 255, 0, 0.85);
-  --shadow-brutal-violet: 4px 4px 0 rgba(124, 58, 237, 0.85);
-  --shadow-brutal-cyan: 4px 4px 0 rgba(0, 240, 255, 0.85);
-  --glow-lime: 0 0 24px rgba(204, 255, 0, 0.32), 0 0 64px rgba(204, 255, 0, 0.14);
-  --glow-violet: 0 0 28px rgba(124, 58, 237, 0.38), 0 0 72px rgba(124, 58, 237, 0.16);
-  --glow-cyan: 0 0 24px rgba(0, 240, 255, 0.34), 0 0 60px rgba(0, 240, 255, 0.14);
-  --glow-danger: 0 0 24px rgba(255, 51, 102, 0.34);
+  --shadow-brutal-sm: 3px 3px 0 rgba(255, 214, 10, 0.85);
+  --shadow-brutal-md: 5px 5px 0 rgba(255, 214, 10, 0.85);
+  --shadow-brutal-violet: 4px 4px 0 rgba(255, 61, 0, 0.85);
+  --shadow-brutal-cyan: 4px 4px 0 rgba(255, 140, 0, 0.85);
+  --glow-lime: 0 0 24px rgba(255, 214, 10, 0.32), 0 0 64px rgba(255, 214, 10, 0.14);
+  --glow-violet: 0 0 28px rgba(255, 61, 0, 0.38), 0 0 72px rgba(255, 61, 0, 0.16);
+  --glow-cyan: 0 0 24px rgba(255, 140, 0, 0.34), 0 0 60px rgba(255, 140, 0, 0.14);
+  --glow-danger: 0 0 24px rgba(255, 23, 68, 0.34);
 
   /* ---- Z-Index Layering Stack ---- */
   --z-canvas: 0;
@@ -201,13 +209,13 @@
   --transition-surface: transform 240ms var(--ease-expo), border-color 240ms var(--ease-expo), box-shadow 240ms var(--ease-expo), background-color 240ms var(--ease-expo);
 
   /* ---- Legacy Aliases (Inline Style Back-Compatibility) ---- */
-  --primary: var(--accent-lime);
+  --primary: var(--blaze);
   --background: var(--bg-obsidian);
   --bg: var(--bg-obsidian);
-  --surface: var(--surface-1);
-  --surface-secondary: var(--surface-2);
+  --surface: rgba(20, 11, 10, 0.82);
+  --surface-secondary: rgba(255, 61, 0, 0.08);
   --surface-elevated: var(--surface-2);
-  --border: rgba(255, 255, 255, 0.14);
+  --border: rgba(255, 140, 0, 0.28);
 }
 
 @media (prefers-reduced-motion: reduce) {

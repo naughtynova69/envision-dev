@@ -1,4 +1,3 @@
-import { initCinematicLoader } from "./loader.js";
 import { initInteractions } from "./interactions.js";
 
 const PREFETCHED_URLS = new Set();
@@ -64,6 +63,39 @@ function initRoutePrefetcher() {
   };
 }
 
+function initScrollProgressBar() {
+  const progressBar = document.getElementById("env-scroll-progress-bar");
+  if (!progressBar) return () => {};
+
+  let rafId = 0;
+  const update = () => {
+    rafId = 0;
+    const scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const ratio = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
+    progressBar.style.transform = `scaleX(${ratio.toFixed(4)})`;
+  };
+
+  const onScroll = () => {
+    if (rafId === 0) {
+      rafId = window.requestAnimationFrame(update);
+    }
+  };
+
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll, { passive: true });
+  update();
+
+  return () => {
+    if (rafId !== 0) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    window.removeEventListener("scroll", onScroll);
+    window.removeEventListener("resize", onScroll);
+  };
+}
+
 function scheduleDeferred(fn) {
   if (typeof window.requestIdleCallback === "function") {
     const id = window.requestIdleCallback(() => fn(), { timeout: 180 });
@@ -80,6 +112,7 @@ function runBoot() {
   let interactions = null;
   let cancelDeferred = null;
   let stopPrefetch = null;
+  let stopScrollProgress = null;
   let destroyed = false;
 
   activateAsyncFonts();
@@ -92,9 +125,21 @@ function runBoot() {
   }
 
   try {
-    loader = initCinematicLoader();
-  } catch (err) {
-    console.warn("[envision-fx] loader init failed:", err);
+    stopScrollProgress = initScrollProgressBar();
+  } catch {
+    // Keep boot resilient.
+  }
+
+  if (document.body?.dataset?.cinematicLoader === "true") {
+    import("./loader.js")
+      .then((mod) => {
+        if (destroyed || !mod?.initCinematicLoader) return;
+        loader = mod.initCinematicLoader();
+        if (window.__ENVISION_FX__) window.__ENVISION_FX__.loader = loader;
+      })
+      .catch((err) => {
+        console.warn("[envision-fx] loader init failed:", err);
+      });
   }
 
   try {
@@ -106,9 +151,18 @@ function runBoot() {
   const canvas = document.getElementById("hero-webgl-canvas");
   const mode = canvas?.dataset?.webglMode || "ambient";
   const isHeroPage = Boolean(canvas && mode === "hero");
+  const isStudentGz06 =
+    Boolean(document.getElementById("gz06-bg")) ||
+    document.body?.dataset?.gz06 === "true" ||
+    window.location.pathname === "/student" ||
+    window.location.pathname.endsWith("/student.html");
 
-  // Always show crisp zero-GPU CSS aurora immediately; hero WebGL fades in seamlessly once ready.
-  document.documentElement.classList.add("webgl-fallback-active");
+  // Always show crisp zero-GPU CSS aurora immediately unless student GZ-06 background owns the backdrop.
+  if (isStudentGz06) {
+    document.documentElement.classList.remove("webgl-fallback-active");
+  } else {
+    document.documentElement.classList.add("webgl-fallback-active");
+  }
 
   // Only download & compile Three.js + GSAP/Lenis on the flagship "/" hero page after first paint.
   // Workspace dashboards (/home, /signup, /student, /volunteer, /admin, /reset) stay instant with 0 KB vendor bloat.
@@ -160,6 +214,7 @@ function runBoot() {
     destroyed = true;
     cancelDeferred?.();
     stopPrefetch?.();
+    stopScrollProgress?.();
 
     const targets = [
       ["loader", loader],

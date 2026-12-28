@@ -663,8 +663,8 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
   if (!isAmbient) {
     const heroGeometry = trackGeometry(
       isMobile
-        ? new THREE.IcosahedronGeometry(1.55, 16)
-        : new THREE.IcosahedronGeometry(1.65, 28)
+        ? new THREE.IcosahedronGeometry(1.55, 12)
+        : new THREE.IcosahedronGeometry(1.65, 18)
     );
     heroMaterial = trackMaterial(
       new THREE.ShaderMaterial({
@@ -890,6 +890,47 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
     rafId = window.requestAnimationFrame(tick);
   }
 
+  let introWaitCleanup = null;
+
+  function startWhenReady() {
+    if (destroyed || contextLost || document.hidden || prefersReducedMotion) {
+      return;
+    }
+    if (introWaitCleanup) {
+      return;
+    }
+    const introEl = document.getElementById("env-intro");
+    const introActive = Boolean(
+      introEl &&
+      !introEl.classList.contains("is-done") &&
+      document.body?.classList?.contains("env-intro-active")
+    );
+    if (!introActive) {
+      startLoop();
+      return;
+    }
+
+    let settled = false;
+    const begin = () => {
+      if (settled) return;
+      settled = true;
+      if (introWaitCleanup) {
+        introWaitCleanup();
+        introWaitCleanup = null;
+      }
+      if (!destroyed && !contextLost && !document.hidden && !prefersReducedMotion) {
+        startLoop();
+      }
+    };
+
+    const timerId = window.setTimeout(begin, 4500);
+    window.addEventListener("envision:intro-done", begin, { once: true });
+    introWaitCleanup = () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener("envision:intro-done", begin);
+    };
+  }
+
   function handleResize() {
     if (destroyed || contextLost) return;
     const { width, height } = getViewportSize(canvasEl);
@@ -935,7 +976,7 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
     if (document.hidden) {
       stopLoop();
     } else if (!prefersReducedMotion && !contextLost) {
-      startLoop();
+      startWhenReady();
     }
   }
 
@@ -954,7 +995,7 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
     if (prefersReducedMotion) {
       renderOnce();
     } else if (!document.hidden) {
-      startLoop();
+      startWhenReady();
     }
   }
 
@@ -970,7 +1011,7 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
       smoothScroll = targetScroll;
       renderOnce();
     } else if (!document.hidden && !contextLost) {
-      startLoop();
+      startWhenReady();
     }
   }
 
@@ -978,8 +1019,9 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
   if (typeof window.ResizeObserver === "function") {
     resizeObserver = new window.ResizeObserver(handleResize);
     resizeObserver.observe(canvasEl);
+  } else {
+    window.addEventListener("resize", handleResize, { passive: true });
   }
-  window.addEventListener("resize", handleResize, { passive: true });
 
   window.addEventListener("pointermove", handlePointerMove, { passive: true });
   window.addEventListener("blur", handlePointerLeave);
@@ -1013,11 +1055,17 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
     destroyed = true;
     stopLoop();
 
+    if (introWaitCleanup) {
+      introWaitCleanup();
+      introWaitCleanup = null;
+    }
+
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
+    } else {
+      window.removeEventListener("resize", handleResize);
     }
-    window.removeEventListener("resize", handleResize);
 
     window.removeEventListener("pointermove", handlePointerMove);
     window.removeEventListener("blur", handlePointerLeave);
@@ -1086,10 +1134,18 @@ export function initHeroScene(canvasEl, { mode = "hero" } = {}) {
 
   window.addEventListener("pagehide", handlePageHide, { once: true });
 
-  // Always render 1 crisp initial frame; start RAF only if motion is enabled and tab is visible.
-  renderOnce();
+  // Always render 1 crisp initial frame; reveal canvas once initial render succeeds.
+  try {
+    renderOnce();
+    deactivateFallbackClass();
+  } catch {
+    activateFallbackClass();
+    destroy();
+    return createNoopHandle();
+  }
+
   if (!prefersReducedMotion && !document.hidden) {
-    startLoop();
+    startWhenReady();
   }
 
   return {

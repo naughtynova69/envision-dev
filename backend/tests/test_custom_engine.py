@@ -32,6 +32,7 @@ from backend.app.engine import (
     dumps_str,
     loads,
 )
+from backend.app.engine.http_engine import STATIC_CACHE_CONTROL
 from backend.app.engine.session_store import (
     REVOKED_KEY_PREFIX,
     SESSION_KEY_PREFIX,
@@ -315,7 +316,7 @@ def test_http_engine_middleware_gzip_cache_control_server_timing_and_sse() -> No
         # 6. /static/*: sets Cache-Control ONLY when unset, omits Server-Timing
         r_static = client.get("/static/css/app.css", headers={"Accept-Encoding": "gzip"})
         assert r_static.status_code == 200
-        assert r_static.headers["cache-control"] == "public, max-age=300, stale-while-revalidate=86400"
+        assert r_static.headers["cache-control"] == STATIC_CACHE_CONTROL.decode("ascii")
         assert "server-timing" not in r_static.headers
         assert r_static.headers.get("content-encoding") == "gzip"
 
@@ -429,7 +430,7 @@ def test_full_app_health_preserves_cache_control_and_reports_engine_status(
 
             static_resp = client.get("/static/css/tokens.css", headers={"Accept-Encoding": "gzip"})
             assert static_resp.status_code == 200
-            assert static_resp.headers["cache-control"] == "public, max-age=300, stale-while-revalidate=86400"
+            assert static_resp.headers["cache-control"] == STATIC_CACHE_CONTROL.decode("ascii")
     finally:
         db = getattr(app.state, "db", None)
         if db is not None:
@@ -968,7 +969,7 @@ def test_service_worker_route_serves_js_with_no_cache(tmp_path: Path) -> None:
             assert "application/javascript" in resp.headers.get("content-type", "")
             assert resp.headers.get("cache-control") == "no-cache"
             assert resp.headers.get("service-worker-allowed") == "/"
-            assert "SW_VERSION" in resp.text
+            assert "envision-fast-" in resp.text
     finally:
         db = getattr(app.state, "db", None)
         if db is not None:

@@ -322,6 +322,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_users_static_qr_code
 CREATE INDEX IF NOT EXISTS idx_volunteer_assignments_game ON volunteer_game_assignments(game_id);
 
 -- All The Details filters & Live Graph aggregation indexes
+CREATE INDEX IF NOT EXISTS idx_participations_game_id ON participations (game_id);
 CREATE INDEX IF NOT EXISTS idx_participations_valid_game_created
     ON participations(is_valid, game_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_participations_valid_student_points
@@ -360,10 +361,6 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, enti
 CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
 CREATE INDEX IF NOT EXISTS idx_cc_codes_code_upper ON cc_codes (UPPER(code));
 CREATE INDEX IF NOT EXISTS idx_colleges_name_lower_btrim ON colleges (LOWER(BTRIM(name)));
-CREATE INDEX IF NOT EXISTS idx_sessions_refresh_token_hash ON sessions (refresh_token_hash);
-CREATE INDEX IF NOT EXISTS idx_participations_student_game_valid
-    ON participations (student_id, game_id)
-    WHERE is_valid = TRUE;
 
 -- ---------------------------------------------------------------------------
 -- 8. DB-Level Immutability Triggers (audit_logs & score_adjustments)

@@ -72,12 +72,15 @@ let isAuditFrozen = false;
 let mediaStream = null;
 let scanTimerId = null;
 let nativeDetector = null;
+let jsQRLoadPromise = null;
+let isScanningFrame = false;
 let isVerifying = false;
 let isSubmitting = false;
 let lastScanKey = "";
 let lastScanAt = 0;
 let scanFrameCount = 0;
 const SCAN_COOLDOWN_MS = 2800;
+const JSQR_VENDOR_SRC = "/static/vendor/jsqr.min.js";
 
 function showAlert(message, type = "success") {
   alertBox.className = `alert alert-${type}`;
@@ -419,7 +422,7 @@ gameSelect.addEventListener("change", () => {
   lastScanAt = 0;
 });
 
-// --- QR Camera & Image Scanner (Hardware BarcodeDetector + optional jsQR) ---
+// --- QR Camera & Image Scanner (Hardware BarcodeDetector + lazy jsQR) ---
 async function initDetector() {
   if ("BarcodeDetector" in window) {
     try {
@@ -432,11 +435,68 @@ async function initDetector() {
   return null;
 }
 
+function ensureJsQR() {
+  if (typeof window.jsQR === "function") {
+    return Promise.resolve(window.jsQR);
+  }
+  if (jsQRLoadPromise) {
+    return jsQRLoadPromise;
+  }
+
+  jsQRLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${JSQR_VENDOR_SRC}"]`);
+    if (existing) {
+      existing.addEventListener(
+        "load",
+        () => {
+          if (typeof window.jsQR === "function") {
+            resolve(window.jsQR);
+          } else {
+            jsQRLoadPromise = null;
+            reject(new Error("Local QR decoder failed to initialize."));
+          }
+        },
+        { once: true }
+      );
+      existing.addEventListener(
+        "error",
+        () => {
+          jsQRLoadPromise = null;
+          reject(new Error("Unable to load local QR decoder."));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.src = JSQR_VENDOR_SRC;
+    script.async = true;
+    script.onload = () => {
+      if (typeof window.jsQR === "function") {
+        resolve(window.jsQR);
+      } else {
+        jsQRLoadPromise = null;
+        reject(new Error("Local QR decoder failed to initialize."));
+      }
+    };
+    script.onerror = () => {
+      script.remove();
+      jsQRLoadPromise = null;
+      reject(new Error("Unable to load local QR decoder."));
+    };
+    document.head.appendChild(script);
+  });
+
+  return jsQRLoadPromise;
+}
+
 function stopScanner() {
   if (scanTimerId) {
     clearTimeout(scanTimerId);
     scanTimerId = null;
   }
+  isScanningFrame = false;
   if (mediaStream) {
     mediaStream.getTracks().forEach((t) => t.stop());
     mediaStream = null;
@@ -476,8 +536,10 @@ function handleDetectedToken(rawToken) {
 }
 
 async function scanLoop() {
-  if (!mediaStream) return;
+  scanTimerId = null;
+  if (!mediaStream || document.hidden || isScanningFrame) return;
 
+  isScanningFrame = true;
   try {
     if (!isVerifying && videoEl.readyState >= videoEl.HAVE_CURRENT_DATA && videoEl.videoWidth > 0) {
       scanFrameCount += 1;
@@ -491,6 +553,13 @@ async function scanLoop() {
           }
         } catch (_) {
           nativeDetector = null;
+          ensureJsQR()
+            .then(() => {
+              if (mediaStream) {
+                scannerEngine.textContent = "jsQR Canvas Decoder";
+              }
+            })
+            .catch(() => {});
         }
       }
 
@@ -524,7 +593,8 @@ async function scanLoop() {
   } catch (_) {
     // Keep scanning on transient frame errors
   } finally {
-    if (mediaStream) {
+    isScanningFrame = false;
+    if (mediaStream && !document.hidden && !scanTimerId) {
       scanTimerId = setTimeout(scanLoop, 70);
     }
   }
@@ -545,6 +615,9 @@ async function startScanner() {
 
   try {
     nativeDetector = await initDetector();
+    if (!nativeDetector) {
+      await ensureJsQR();
+    }
     if (!nativeDetector && typeof window.jsQR !== "function") {
       throw new Error("In-browser QR camera decoder is unavailable; paste the token or use a Chromium browser.");
     }
@@ -575,9 +648,11 @@ async function startScanner() {
     scanToggleBtn.textContent = "Stop Camera";
     setScannerPill("Scanning Live", "participated");
     scannerHint.textContent = "Point camera at the participant's QR pass";
-    scannerEngine.textContent = nativeDetector ? "Hardware BarcodeDetector" : "Canvas QR Decoder";
+    scannerEngine.textContent = nativeDetector ? "Hardware BarcodeDetector" : "jsQR Canvas Decoder";
 
-    scanLoop();
+    if (!document.hidden) {
+      scanLoop();
+    }
   } catch (err) {
     stopScanner();
     showAlert(`Unable to start camera: ${err?.message || err}`, "error");
@@ -604,14 +679,20 @@ async function decodeImageFile(file) {
       el.src = imgUrl;
     });
 
-    const detector = await initDetector();
+    let detector = await initDetector();
     if (detector) {
       try {
         const codes = await detector.detect(img);
         if (codes && codes.length > 0 && codes[0].rawValue) {
           return codes[0].rawValue;
         }
-      } catch (_) {}
+      } catch (_) {
+        detector = null;
+      }
+    }
+
+    if (!detector) {
+      await ensureJsQR();
     }
 
     if (typeof window.jsQR === "function") {
@@ -642,6 +723,22 @@ async function decodeImageFile(file) {
     URL.revokeObjectURL(imgUrl);
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (scanTimerId) {
+      clearTimeout(scanTimerId);
+      scanTimerId = null;
+    }
+    return;
+  }
+  if (mediaStream && !scanTimerId && !isScanningFrame && activeTab === "scanner") {
+    if (videoEl.paused) {
+      videoEl.play().catch(() => {});
+    }
+    scanLoop();
+  }
+});
 
 scanPhotoBtn.addEventListener("click", () => {
   qrFileInput.value = "";

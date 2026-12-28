@@ -459,12 +459,16 @@ async function confirmTotpEnrollment(event) {
       autoIdempotency: true,
       body: JSON.stringify({ code: cleanCode }),
     });
-    const freshUser = await apiFetch("/api/auth/me", { method: "GET" });
+    const freshUser = await apiFetch("/api/auth/me", { method: "GET" }).catch(() => null);
     if (freshUser) {
       saveSession(getToken(), freshUser);
       syncTotpStatusUI(freshUser);
     } else {
-      syncTotpStatusUI({ has_totp: true });
+      const currentMeta = getCurrentUserMeta();
+      if (currentMeta) {
+        saveSession(getToken(), { ...currentMeta, has_totp: true });
+      }
+      syncTotpStatusUI({ ...(currentMeta || {}), has_totp: true });
     }
     totpEnrollCode.value = "";
     totpFeedback.className = "alert alert-success";

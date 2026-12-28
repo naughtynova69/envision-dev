@@ -44,10 +44,12 @@ from ..security import (
     AuthenticatedUser,
     generate_totp_secret,
     hash_password,
+    invalidate_session_cache,
     invalidate_user_auth_cache,
     revoke_all_user_sessions,
     totp_uri,
     validate_college_email,
+    verify_and_consume_totp,
     verify_totp,
 )
 from ..seed import generate_qr_secret, generate_static_qr_code
@@ -224,36 +226,25 @@ def get_volunteer_scan_counts(
     ]
 
 
-def get_college_leaderboard(
-    db: Database,
-    cache: Optional[CacheService] = None,
-) -> tuple[list[CollegeScoreItem], bool]:
-    """Compute competition-ranked college leaderboard (`1, 1, 3` ties)."""
-    cache_key = "envision:admin:college_leaderboard"
-    if cache is not None:
-        cached_data = cache.get_json(cache_key)
-        if cached_data is not None:
-            return [CollegeScoreItem(**item) for item in cached_data], True
-
-    valid_literal = _true_literal(db)
-    with db.connection() as conn:
-        rows = conn.fetchall(
-            f"""
-            SELECT
-                c.id AS college_id,
-                c.name AS college_name,
-                c.code AS college_code,
-                c.cc_code AS cc_code,
-                COALESCE(SUM(CASE WHEN p.is_valid = {valid_literal} THEN p.points ELSE 0 END), 0) AS total_points,
-                COUNT(DISTINCT CASE WHEN p.is_valid = {valid_literal} THEN p.student_id END) AS total_participating_students,
-                COUNT(CASE WHEN p.is_valid = {valid_literal} THEN p.id END) AS total_game_participations
-            FROM colleges c
-            LEFT JOIN users u ON u.college_id = c.id AND u.role = 'student'
-            LEFT JOIN participations p ON p.student_id = u.id
-            GROUP BY c.id, c.name, c.code, c.cc_code
-            ORDER BY total_points DESC, total_game_participations DESC, c.name ASC
-            """
-        )
+def _query_college_leaderboard(conn: DBConnection) -> list[CollegeScoreItem]:
+    valid_literal = _true_literal(conn)
+    rows = conn.fetchall(
+        f"""
+        SELECT
+            c.id AS college_id,
+            c.name AS college_name,
+            c.code AS college_code,
+            c.cc_code AS cc_code,
+            COALESCE(SUM(CASE WHEN p.is_valid = {valid_literal} THEN p.points ELSE 0 END), 0) AS total_points,
+            COUNT(DISTINCT CASE WHEN p.is_valid = {valid_literal} THEN p.student_id END) AS total_participating_students,
+            COUNT(CASE WHEN p.is_valid = {valid_literal} THEN p.id END) AS total_game_participations
+        FROM colleges c
+        LEFT JOIN users u ON u.college_id = c.id AND u.role = 'student'
+        LEFT JOIN participations p ON p.student_id = u.id
+        GROUP BY c.id, c.name, c.code, c.cc_code
+        ORDER BY total_points DESC, total_game_participations DESC, c.name ASC
+        """
+    )
 
     leaderboard: list[CollegeScoreItem] = []
     prev_points: Optional[int] = None
@@ -275,6 +266,22 @@ def get_college_leaderboard(
                 rank=current_rank,
             )
         )
+    return leaderboard
+
+
+def get_college_leaderboard(
+    db: Database,
+    cache: Optional[CacheService] = None,
+) -> tuple[list[CollegeScoreItem], bool]:
+    """Compute competition-ranked college leaderboard (`1, 1, 3` ties)."""
+    cache_key = "envision:admin:college_leaderboard"
+    if cache is not None:
+        cached_data = cache.get_json(cache_key)
+        if cached_data is not None:
+            return [CollegeScoreItem(**item) for item in cached_data], True
+
+    with db.connection() as conn:
+        leaderboard = _query_college_leaderboard(conn)
 
     if cache is not None:
         cache.set_json(cache_key, [item.model_dump() for item in leaderboard])
@@ -325,15 +332,21 @@ def get_dashboard_summary(
     cache: Optional[CacheService] = None,
 ) -> AdminDashboardSummary:
     """Return KPIs, winner/tie status, college leaderboard, and volunteer scan counts."""
-    leaderboard, lb_cached = get_college_leaderboard(db, cache)
-    winner = get_winner_status(leaderboard)
-
+    lb_key = "envision:admin:college_leaderboard"
     stats_key = "envision:admin:event_stats"
+    cached_lb = cache.get_json(lb_key) if cache is not None else None
+    lb_cached = cached_lb is not None
+    leaderboard = [CollegeScoreItem(**item) for item in cached_lb] if cached_lb is not None else None
+
     stats = cache.get_json(stats_key) if cache is not None else None
     stats_cached = stats is not None
 
     valid_literal = _true_literal(db)
     with db.connection() as conn:
+        if leaderboard is None:
+            leaderboard = _query_college_leaderboard(conn)
+            if cache is not None:
+                cache.set_json(lb_key, [item.model_dump() for item in leaderboard])
         if stats is None:
             row = conn.fetchone(
                 f"""
@@ -357,6 +370,7 @@ def get_dashboard_summary(
                 cache.set_json(stats_key, stats)
         volunteer_scan_counts = get_volunteer_scan_counts(conn)
 
+    winner = get_winner_status(leaderboard)
     leading_colleges = (
         winner.tied_colleges
         if winner.is_tie
@@ -564,6 +578,183 @@ def list_participations(
     )
 
 
+def _apply_participation_adjustment_in_tx(
+    conn: DBConnection,
+    *,
+    admin_id: int,
+    participation_id: int,
+    existing: dict[str, Any],
+    clean_action: str,
+    clean_reason: str,
+    result: Optional[str] = None,
+    notes: Optional[str] = None,
+    request_id: str = "",
+    ip_hash: str = "",
+    allow_result_on_reverse: bool = False,
+) -> tuple[IndividualParticipationRecord, dict[str, Any]]:
+    game = conn.fetchone(
+        "SELECT id, winner_points, participant_points FROM games WHERE id = ?",
+        (int(existing["game_id"]),),
+    )
+    winner_pts = int(game["winner_points"]) if game is not None else DEFAULT_POINTS_BY_RESULT["winner"]
+    part_pts = int(game["participant_points"]) if game is not None else DEFAULT_POINTS_BY_RESULT["participant"]
+
+    prev_result = str(existing["result"])
+    prev_points = int(existing["points"])
+    prev_valid = bool(existing["is_valid"])
+    new_notes = str(existing["notes"]) if notes is None else notes.strip()
+
+    new_result = prev_result
+    new_points = prev_points
+    new_valid = prev_valid
+    set_voided_fields = False
+    clear_voided_fields = False
+
+    if clean_action == "VERIFY":
+        new_result = prev_result
+        new_points = prev_points
+        new_valid = prev_valid
+    elif clean_action == "CORRECT_SCORE":
+        if not prev_valid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "CANNOT_CORRECT_VOIDED",
+                    "message": "Cannot correct score of a voided participation record",
+                },
+            )
+        assert result is not None
+        new_result = result
+        new_points = winner_pts if new_result == "winner" else part_pts
+        new_valid = prev_valid
+    elif clean_action == "REVERSE":
+        if not prev_valid and not (allow_result_on_reverse and (result is not None or notes is not None)):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "ALREADY_VOIDED",
+                    "message": "Participation record is already reversed/voided",
+                },
+            )
+        if allow_result_on_reverse and result is not None:
+            new_result = result
+            new_points = winner_pts if new_result == "winner" else part_pts
+        else:
+            new_result = prev_result
+            new_points = prev_points
+        new_valid = False
+        set_voided_fields = True
+    elif clean_action == "RESTORE":
+        if prev_valid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "ALREADY_ACTIVE",
+                    "message": "Participation record is already active",
+                },
+            )
+        new_result = result if result is not None else prev_result
+        new_points = (
+            (winner_pts if new_result == "winner" else part_pts)
+            if result is not None
+            else prev_points
+        )
+        new_valid = True
+        clear_voided_fields = True
+
+    now_expr = _now_expr(conn)
+    valid_param = _bool_param(conn, new_valid)
+
+    if set_voided_fields:
+        conn.execute(
+            f"""
+            UPDATE participations
+            SET result = ?, points = ?, is_valid = ?, notes = ?,
+                voided_at = {now_expr}, voided_by = ?, updated_at = {now_expr}
+            WHERE id = ?
+            """,
+            (new_result, new_points, valid_param, new_notes, int(admin_id), int(participation_id)),
+        )
+    elif clear_voided_fields:
+        conn.execute(
+            f"""
+            UPDATE participations
+            SET result = ?, points = ?, is_valid = ?, notes = ?,
+                voided_at = NULL, voided_by = NULL, updated_at = {now_expr}
+            WHERE id = ?
+            """,
+            (new_result, new_points, valid_param, new_notes, int(participation_id)),
+        )
+    else:
+        conn.execute(
+            f"""
+            UPDATE participations
+            SET result = ?, points = ?, is_valid = ?, notes = ?, updated_at = {now_expr}
+            WHERE id = ?
+            """,
+            (new_result, new_points, valid_param, new_notes, int(participation_id)),
+        )
+
+    adjustment_id = conn.insert_and_get_id(
+        """
+        INSERT INTO score_adjustments (
+            participation_id, actor_id, action_type,
+            prev_result, new_result, prev_points, new_points,
+            prev_valid, new_valid, reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            int(participation_id),
+            int(admin_id),
+            clean_action,
+            prev_result,
+            new_result,
+            prev_points,
+            new_points,
+            _bool_param(conn, prev_valid),
+            _bool_param(conn, new_valid),
+            clean_reason,
+        ),
+    )
+
+    audit_details = {
+        "adjustment_id": adjustment_id,
+        "action_type": clean_action,
+        "prev_result": prev_result,
+        "new_result": new_result,
+        "prev_points": prev_points,
+        "new_points": new_points,
+        "prev_valid": prev_valid,
+        "new_valid": new_valid,
+        "reason": clean_reason,
+    }
+    record_audit_event(
+        conn,
+        request_id=request_id,
+        actor_id=int(admin_id),
+        actor_role="admin",
+        action=f"PARTICIPATION_{clean_action}",
+        entity_type="participation",
+        entity_id=str(participation_id),
+        outcome="success",
+        reason_code=clean_action,
+        ip_hash=ip_hash,
+        details=audit_details,
+    )
+
+    updated_record = _fetch_participation_detail_row(conn, participation_id)
+    assert updated_record is not None
+    audit_payload = {
+        "event": "participation_adjusted",
+        "request_id": request_id,
+        "participation_id": int(participation_id),
+        "action": clean_action,
+        "new_points": new_points,
+        "new_valid": new_valid,
+    }
+    return updated_record, audit_payload
+
+
 def adjust_participation(
     db: Database,
     cache: Optional[CacheService],
@@ -665,154 +856,18 @@ def adjust_participation(
                         },
                     )
 
-                game = conn.fetchone(
-                    "SELECT id, winner_points, participant_points FROM games WHERE id = ?",
-                    (int(existing["game_id"]),),
-                )
-                winner_pts = int(game["winner_points"]) if game is not None else DEFAULT_POINTS_BY_RESULT["winner"]
-                part_pts = int(game["participant_points"]) if game is not None else DEFAULT_POINTS_BY_RESULT["participant"]
-
-                prev_result = str(existing["result"])
-                prev_points = int(existing["points"])
-                prev_valid = bool(existing["is_valid"])
-                new_notes = str(existing["notes"]) if notes is None else notes.strip()
-
-                new_result = prev_result
-                new_points = prev_points
-                new_valid = prev_valid
-                set_voided_fields = False
-                clear_voided_fields = False
-
-                if clean_action == "VERIFY":
-                    new_result = prev_result
-                    new_points = prev_points
-                    new_valid = prev_valid
-                elif clean_action == "CORRECT_SCORE":
-                    if not prev_valid:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail={
-                                "code": "CANNOT_CORRECT_VOIDED",
-                                "message": "Cannot correct score of a voided participation record",
-                            },
-                        )
-                    assert result is not None
-                    new_result = result
-                    new_points = winner_pts if new_result == "winner" else part_pts
-                    new_valid = prev_valid
-                elif clean_action == "REVERSE":
-                    if not prev_valid:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail={
-                                "code": "ALREADY_VOIDED",
-                                "message": "Participation record is already reversed/voided",
-                            },
-                        )
-                    new_result = prev_result
-                    new_points = prev_points
-                    new_valid = False
-                    set_voided_fields = True
-                elif clean_action == "RESTORE":
-                    if prev_valid:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail={
-                                "code": "ALREADY_ACTIVE",
-                                "message": "Participation record is already active",
-                            },
-                        )
-                    new_result = result if result is not None else prev_result
-                    new_points = (
-                        (winner_pts if new_result == "winner" else part_pts)
-                        if result is not None
-                        else prev_points
-                    )
-                    new_valid = True
-                    clear_voided_fields = True
-
-                now_expr = _now_expr(conn)
-                valid_param = _bool_param(conn, new_valid)
-
-                if set_voided_fields:
-                    conn.execute(
-                        f"""
-                        UPDATE participations
-                        SET result = ?, points = ?, is_valid = ?, notes = ?,
-                            voided_at = {now_expr}, voided_by = ?, updated_at = {now_expr}
-                        WHERE id = ?
-                        """,
-                        (new_result, new_points, valid_param, new_notes, int(admin_id), int(participation_id)),
-                    )
-                elif clear_voided_fields:
-                    conn.execute(
-                        f"""
-                        UPDATE participations
-                        SET result = ?, points = ?, is_valid = ?, notes = ?,
-                            voided_at = NULL, voided_by = NULL, updated_at = {now_expr}
-                        WHERE id = ?
-                        """,
-                        (new_result, new_points, valid_param, new_notes, int(participation_id)),
-                    )
-                else:
-                    conn.execute(
-                        f"""
-                        UPDATE participations
-                        SET result = ?, points = ?, is_valid = ?, notes = ?, updated_at = {now_expr}
-                        WHERE id = ?
-                        """,
-                        (new_result, new_points, valid_param, new_notes, int(participation_id)),
-                    )
-
-                adjustment_id = conn.insert_and_get_id(
-                    """
-                    INSERT INTO score_adjustments (
-                        participation_id, actor_id, action_type,
-                        prev_result, new_result, prev_points, new_points,
-                        prev_valid, new_valid, reason
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        int(participation_id),
-                        int(admin_id),
-                        clean_action,
-                        prev_result,
-                        new_result,
-                        prev_points,
-                        new_points,
-                        _bool_param(conn, prev_valid),
-                        _bool_param(conn, new_valid),
-                        clean_reason,
-                    ),
-                )
-
-                audit_details = {
-                    "adjustment_id": adjustment_id,
-                    "action_type": clean_action,
-                    "prev_result": prev_result,
-                    "new_result": new_result,
-                    "prev_points": prev_points,
-                    "new_points": new_points,
-                    "prev_valid": prev_valid,
-                    "new_valid": new_valid,
-                    "reason": clean_reason,
-                }
-                record_audit_event(
+                updated_record, audit_payload = _apply_participation_adjustment_in_tx(
                     conn,
+                    admin_id=admin_id,
+                    participation_id=participation_id,
+                    existing=existing,
+                    clean_action=clean_action,
+                    clean_reason=clean_reason,
+                    result=result,
+                    notes=notes,
                     request_id=request_id,
-                    actor_id=int(admin_id),
-                    actor_role="admin",
-                    action=f"PARTICIPATION_{clean_action}",
-                    entity_type="participation",
-                    entity_id=str(participation_id),
-                    outcome="success",
-                    reason_code=clean_action,
                     ip_hash=ip_hash,
-                    details=audit_details,
                 )
-
-                updated_record = _fetch_participation_detail_row(conn, participation_id)
-                assert updated_record is not None
 
                 if clean_idem is not None:
                     raced = idem_svc.save(
@@ -827,15 +882,6 @@ def adjust_participation(
                     if raced is not None:
                         updated_record = IndividualParticipationRecord(**raced.response_body)
                         was_replay = True
-
-                audit_payload = {
-                    "event": "participation_adjusted",
-                    "request_id": request_id,
-                    "participation_id": int(participation_id),
-                    "action": clean_action,
-                    "new_points": new_points,
-                    "new_valid": new_valid,
-                }
     except DuplicateRecordError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -867,51 +913,128 @@ def correct_participation(
     ip_hash: str = "",
     idempotency_key: Optional[str] = None,
     endpoint: str = "/api/admin/participations/patch",
+    idempotency_service: Optional[IdempotencyService] = None,
     live_graph_hook: Optional[Callable[[dict[str, Any]], None]] = None,
 ) -> IndividualParticipationRecord:
-    """Backward-compatible wrapper mapping PATCH payload onto `adjust_participation`."""
-    if is_valid is False:
-        action = "REVERSE"
-    elif is_valid is True:
-        with db.transaction() as conn:
-            row = conn.fetchone_for_update(
-                "SELECT is_valid FROM participations WHERE id = ?",
-                (int(participation_id),),
-            )
-            if row is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail={
-                        "code": "PARTICIPATION_NOT_FOUND",
-                        "message": "Participation record not found",
-                    },
-                )
-            currently_valid = bool(row["is_valid"])
-        action = "RESTORE" if not currently_valid else ("CORRECT_SCORE" if result is not None else "VERIFY")
-    elif result is not None:
-        action = "CORRECT_SCORE"
-    else:
-        action = "VERIFY"
+    """Single-transaction wrapper mapping PATCH payload onto participation adjustments."""
+    if result is not None and result not in DEFAULT_POINTS_BY_RESULT:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_RESULT", "message": "Invalid result value"},
+        )
 
-    effective_reason = (reason or "").strip() or (notes or "").strip() or f"Admin {action.lower()} update"
+    clean_idem = idempotency_key.strip() if idempotency_key and idempotency_key.strip() else None
+    idem_svc = idempotency_service or _DEFAULT_IDEMPOTENCY_SERVICE
+    actor_key = f"admin:{int(admin_id)}"
+    effective_reason = (reason or "").strip() or (notes or "").strip() or "Admin participation adjustment"
     if len(effective_reason) < 3:
         effective_reason = "Admin participation adjustment"
 
-    return adjust_participation(
-        db=db,
-        cache=cache,
-        admin_id=admin_id,
-        participation_id=participation_id,
-        action=action,
-        result=result,
-        reason=effective_reason,
-        notes=notes,
-        request_id=request_id,
-        ip_hash=ip_hash,
-        idempotency_key=idempotency_key,
-        endpoint=endpoint,
-        live_graph_hook=live_graph_hook,
+    payload_hash = (
+        idem_svc.compute_payload_hash(
+            {
+                "participation_id": int(participation_id),
+                "is_valid": is_valid,
+                "result": result,
+                "notes": notes.strip() if notes is not None else None,
+                "reason": effective_reason,
+            }
+        )
+        if clean_idem is not None
+        else ""
     )
+
+    updated_record: Optional[IndividualParticipationRecord] = None
+    was_replay = False
+    audit_payload: dict[str, Any] = {}
+
+    try:
+        with db.transaction() as conn:
+            if clean_idem is not None:
+                replay = idem_svc.check(
+                    conn,
+                    actor_key=actor_key,
+                    endpoint=endpoint,
+                    key=clean_idem,
+                    payload_hash=payload_hash,
+                )
+                if replay is not None:
+                    updated_record = IndividualParticipationRecord(**replay.response_body)
+                    was_replay = True
+
+            if not was_replay:
+                existing = conn.fetchone_for_update(
+                    "SELECT * FROM participations WHERE id = ?",
+                    (int(participation_id),),
+                )
+                if existing is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail={
+                            "code": "PARTICIPATION_NOT_FOUND",
+                            "message": "Participation record not found",
+                        },
+                    )
+
+                currently_valid = bool(existing["is_valid"])
+                if is_valid is False:
+                    action = "REVERSE"
+                elif is_valid is True:
+                    action = (
+                        "RESTORE"
+                        if not currently_valid
+                        else ("CORRECT_SCORE" if result is not None else "VERIFY")
+                    )
+                elif result is not None:
+                    action = "CORRECT_SCORE"
+                else:
+                    action = "VERIFY"
+
+                if not (reason or "").strip() and not (notes or "").strip():
+                    effective_reason = f"Admin {action.lower()} update"
+
+                updated_record, audit_payload = _apply_participation_adjustment_in_tx(
+                    conn,
+                    admin_id=admin_id,
+                    participation_id=participation_id,
+                    existing=existing,
+                    clean_action=action,
+                    clean_reason=effective_reason,
+                    result=result,
+                    notes=notes,
+                    request_id=request_id,
+                    ip_hash=ip_hash,
+                    allow_result_on_reverse=True,
+                )
+
+                if clean_idem is not None:
+                    raced = idem_svc.save(
+                        conn,
+                        actor_key=actor_key,
+                        endpoint=endpoint,
+                        key=clean_idem,
+                        payload_hash=payload_hash,
+                        status_code=200,
+                        response_body=updated_record.model_dump(),
+                    )
+                    if raced is not None:
+                        updated_record = IndividualParticipationRecord(**raced.response_body)
+                        was_replay = True
+    except DuplicateRecordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "ACTIVE_PARTICIPATION_EXISTS",
+                "message": "Cannot restore participation: student already has an active record for this game",
+            },
+        ) from exc
+
+    assert updated_record is not None
+    if not was_replay:
+        _invalidate_caches(cache)
+        _notify_live_graph_safe(audit_payload, live_graph_hook=live_graph_hook)
+
+    return updated_record
 
 
 # ---------------------------------------------------------------------------
@@ -1539,6 +1662,25 @@ def _resolve_admin_student_college(
     return (new_cid, norm_college, gen_code, norm_college, clean_custom_cc or clean_cc)
 
 
+def _validate_game_ids(conn: DBConnection, game_ids: list[int]) -> list[int]:
+    deduped = list(dict.fromkeys(int(gid) for gid in game_ids))
+    if not deduped:
+        return []
+    placeholders = ", ".join(["?"] * len(deduped))
+    rows = conn.fetchall(
+        f"SELECT id FROM games WHERE id IN ({placeholders})",
+        tuple(deduped),
+    )
+    found = {int(r["id"]) for r in rows}
+    for gid in deduped:
+        if gid not in found:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "GAME_NOT_FOUND", "message": f"Game {gid} not found"},
+            )
+    return deduped
+
+
 def create_user(
     db: Database,
     cache: Optional[CacheService],
@@ -1567,12 +1709,17 @@ def create_user(
                 "role": payload.role,
                 "college_id": payload.college_id,
                 "custom_college_name": payload.custom_college_name,
+                "cc_code": payload.cc_code,
+                "custom_cc_name": payload.custom_cc_name,
                 "game_ids": list(payload.game_ids) if payload.game_ids else [],
             }
         )
         if clean_idem is not None
         else ""
     )
+
+    was_replay = False
+    response_obj: Optional[AdminCreateUserResponse] = None
 
     with db.transaction() as conn:
         if clean_idem is not None:
@@ -1609,16 +1756,11 @@ def create_user(
         else:
             static_qr_code = generate_static_qr_code("VOL")
 
-        assigned_ids: list[int] = []
-        if payload.role == "volunteer" and payload.game_ids:
-            for gid in payload.game_ids:
-                game = conn.fetchone("SELECT id FROM games WHERE id = ?", (int(gid),))
-                if game is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail={"code": "GAME_NOT_FOUND", "message": f"Game {gid} not found"},
-                    )
-                assigned_ids.append(int(gid))
+        assigned_ids: list[int] = (
+            _validate_game_ids(conn, list(payload.game_ids))
+            if payload.role == "volunteer" and payload.game_ids
+            else []
+        )
 
         try:
             user_id = conn.insert_and_get_id(
@@ -1647,10 +1789,10 @@ def create_user(
                 detail={"code": "EMAIL_ALREADY_EXISTS", "message": "Email is already registered"},
             ) from exc
 
-        for gid in assigned_ids:
-            conn.execute(
+        if assigned_ids:
+            conn.executemany(
                 "INSERT INTO volunteer_game_assignments (volunteer_id, game_id) VALUES (?, ?)",
-                (user_id, gid),
+                [(user_id, gid) for gid in assigned_ids],
             )
 
         record_audit_event(
@@ -1672,21 +1814,38 @@ def create_user(
             },
         )
 
-    _invalidate_caches(cache)
-    if payload.role == "student" and payload.college_id is None and payload.custom_college_name:
-        _invalidate_catalog_caches(cache)
-    return AdminCreateUserResponse(
-        id=user_id,
-        email=email,
-        full_name=full_name,
-        role=payload.role,
-        college_id=college_id,
-        college_name=college_name,
-        static_qr_code=static_qr_code,
-        qr_token=static_qr_code,
-        assigned_game_ids=assigned_ids,
-        is_active=True,
-    )
+        response_obj = AdminCreateUserResponse(
+            id=user_id,
+            email=email,
+            full_name=full_name,
+            role=payload.role,
+            college_id=college_id,
+            college_name=college_name,
+            static_qr_code=static_qr_code,
+            qr_token=static_qr_code,
+            assigned_game_ids=assigned_ids,
+            is_active=True,
+        )
+        if clean_idem is not None:
+            raced = idem_svc.save(
+                conn,
+                actor_key=actor_key,
+                endpoint=endpoint,
+                key=clean_idem,
+                payload_hash=payload_hash,
+                status_code=201,
+                response_body=response_obj.model_dump(),
+            )
+            if raced is not None:
+                response_obj = AdminCreateUserResponse(**raced.response_body)
+                was_replay = True
+
+    if not was_replay:
+        _invalidate_caches(cache)
+        if payload.role == "student" and payload.college_id is None and payload.custom_college_name:
+            _invalidate_catalog_caches(cache)
+    assert response_obj is not None
+    return response_obj
 
 
 def update_user(
@@ -1710,7 +1869,7 @@ def update_user(
         new_pw_hash = hash_password(payload.password)
 
     should_invalidate_auth = False
-    should_revoke_sessions = False
+    revoked_in_tx = False
 
     with db.transaction() as conn:
         existing = conn.fetchone_for_update("SELECT * FROM users WHERE id = ?", (int(user_id),))
@@ -1750,13 +1909,14 @@ def update_user(
             else (int(existing["college_id"]) if existing.get("college_id") is not None else None)
         )
         updated_custom_college = (
-            payload.custom_college_name.strip()
+            (payload.custom_college_name.strip() or None)
             if payload.custom_college_name is not None
             else (str(existing["custom_college_name"]) if existing.get("custom_college_name") else None)
         )
+        raw_cc = payload.custom_cc_name if payload.custom_cc_name is not None else payload.cc_code
         updated_custom_cc = (
-            payload.cc_code.strip()
-            if payload.cc_code is not None
+            (raw_cc.strip() or None)
+            if raw_cc is not None
             else (str(existing["custom_cc_name"]) if existing.get("custom_cc_name") else None)
         )
 
@@ -1803,22 +1963,14 @@ def update_user(
                         "message": "Game assignments only apply to volunteer accounts",
                     },
                 )
-            for gid in payload.game_ids:
-                game = conn.fetchone("SELECT id FROM games WHERE id = ?", (int(gid),))
-                if game is None:
-                    raise HTTPException(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        detail={"code": "GAME_NOT_FOUND", "message": f"Game {gid} not found"},
-                    )
+            assigned_ids = _validate_game_ids(conn, list(payload.game_ids))
             conn.execute("DELETE FROM volunteer_game_assignments WHERE volunteer_id = ?", (int(user_id),))
-            for gid in payload.game_ids:
-                conn.execute(
+            if assigned_ids:
+                conn.executemany(
                     "INSERT INTO volunteer_game_assignments (volunteer_id, game_id) VALUES (?, ?)",
-                    (int(user_id), int(gid)),
+                    [(int(user_id), gid) for gid in assigned_ids],
                 )
 
-        if not updated_active and bool(existing["is_active"]):
-            should_revoke_sessions = True
         if (
             new_email is not None
             or new_pw_hash is not None
@@ -1836,6 +1988,12 @@ def update_user(
             changed_fields.append("password")
         if payload.college_id is not None:
             changed_fields.append("college_id")
+        if payload.custom_college_name is not None:
+            changed_fields.append("custom_college_name")
+        if payload.cc_code is not None:
+            changed_fields.append("cc_code")
+        if payload.custom_cc_name is not None:
+            changed_fields.append("custom_cc_name")
         if payload.is_active is not None:
             changed_fields.append("is_active")
         if payload.game_ids is not None:
@@ -1860,11 +2018,13 @@ def update_user(
             },
         )
 
+        if not updated_active and bool(existing["is_active"]):
+            revoke_all_user_sessions(conn, user_id)
+            revoked_in_tx = True
+
         item = _fetch_user_directory_item(conn, user_id)
 
-    if should_revoke_sessions:
-        revoke_all_user_sessions(db, user_id)
-    elif should_invalidate_auth:
+    if should_invalidate_auth and not revoked_in_tx:
         invalidate_user_auth_cache(user_id)
 
     _invalidate_caches(cache)
@@ -1936,13 +2096,30 @@ def import_users_csv(
             detail={"code": "EMPTY_CSV", "message": "CSV contains no data rows"},
         )
 
+    requested_game_ids: set[int] = set()
+    for _, row in normalized_rows:
+        if (row.get("role") or "student").strip().lower() == "volunteer":
+            raw_games = row.get("game_ids") or row.get("games") or ""
+            try:
+                requested_game_ids.update(_parse_game_ids_field(raw_games))
+            except ValueError:
+                pass
+
     with db.connection() as conn:
         existing_emails = {
             str(r["email"]).strip().lower()
             for r in conn.fetchall("SELECT LOWER(email) AS email FROM users")
         }
         colleges_rows = conn.fetchall("SELECT id, name, code FROM colleges")
-        games_rows = conn.fetchall("SELECT id FROM games")
+        if requested_game_ids:
+            sorted_gids = sorted(requested_game_ids)
+            placeholders = ", ".join(["?"] * len(sorted_gids))
+            games_rows = conn.fetchall(
+                f"SELECT id FROM games WHERE id IN ({placeholders})",
+                tuple(sorted_gids),
+            )
+        else:
+            games_rows = []
 
     colleges_by_id = {int(c["id"]): c for c in colleges_rows}
     colleges_by_code = {str(c["code"]).strip().upper(): c for c in colleges_rows}
@@ -2063,6 +2240,7 @@ def import_users_csv(
 
     created_count = 0
     created_custom_college = False
+    assignment_pairs: list[tuple[int, int]] = []
     with db.transaction() as conn:
         custom_college_cache: dict[str, tuple[int, str]] = {}
         for item in prepared_users:
@@ -2102,26 +2280,27 @@ def import_users_csv(
             user_id = None
             for attempt in range(5):
                 try:
-                    user_id = conn.insert_and_get_id(
-                        """
-                        INSERT INTO users (
-                            email, full_name, password_hash, role, college_id,
-                            custom_college_name, custom_cc_name, qr_secret, static_qr_code, is_active
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            item["email"],
-                            item["full_name"],
-                            item["password_hash"],
-                            item["role"],
-                            cid,
-                            item["custom_college_name"],
-                            item["custom_cc_name"],
-                            item["qr_secret"],
-                            static_qr,
-                            _bool_param(conn, True),
-                        ),
-                    )
+                    with conn.savepoint():
+                        user_id = conn.insert_and_get_id(
+                            """
+                            INSERT INTO users (
+                                email, full_name, password_hash, role, college_id,
+                                custom_college_name, custom_cc_name, qr_secret, static_qr_code, is_active
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                item["email"],
+                                item["full_name"],
+                                item["password_hash"],
+                                item["role"],
+                                cid,
+                                item["custom_college_name"],
+                                item["custom_cc_name"],
+                                item["qr_secret"],
+                                static_qr,
+                                _bool_param(conn, True),
+                            ),
+                        )
                     break
                 except DuplicateRecordError as exc:
                     if "static_qr_code" in str(exc).lower() and attempt < 4:
@@ -2138,11 +2317,14 @@ def import_users_csv(
             if user_id is None:
                 continue
             for gid in item["game_ids"]:
-                conn.execute(
-                    "INSERT INTO volunteer_game_assignments (volunteer_id, game_id) VALUES (?, ?)",
-                    (user_id, gid),
-                )
+                assignment_pairs.append((user_id, gid))
             created_count += 1
+
+        if assignment_pairs:
+            conn.executemany(
+                "INSERT INTO volunteer_game_assignments (volunteer_id, game_id) VALUES (?, ?)",
+                assignment_pairs,
+            )
 
         record_audit_event(
             conn,
@@ -2449,6 +2631,7 @@ def confirm_admin_totp(
             detail={"code": "INVALID_TOTP", "message": "Invalid TOTP verification code"},
         )
 
+    other_session_ids: list[str] = []
     with db.transaction() as conn:
         now_expr = _now_expr(conn)
         conn.execute(
@@ -2456,6 +2639,31 @@ def confirm_admin_totp(
             (pending_secret, int(admin.id)),
         )
         conn.execute("DELETE FROM system_state WHERE key = ?", (pending_key,))
+
+        now_iso = _utc_now_iso()
+        if admin.session_id:
+            sess_rows = conn.fetchall(
+                "SELECT id FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND id != ?",
+                (int(admin.id), str(admin.session_id)),
+            )
+            other_session_ids = [str(r["id"]) for r in sess_rows]
+            if other_session_ids:
+                conn.execute(
+                    "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND id != ?",
+                    (now_iso, int(admin.id), str(admin.session_id)),
+                )
+        else:
+            sess_rows = conn.fetchall(
+                "SELECT id FROM sessions WHERE user_id = ? AND revoked_at IS NULL",
+                (int(admin.id),),
+            )
+            other_session_ids = [str(r["id"]) for r in sess_rows]
+            if other_session_ids:
+                conn.execute(
+                    "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+                    (now_iso, int(admin.id)),
+                )
+
         record_audit_event(
             conn,
             request_id=request_id,
@@ -2466,7 +2674,10 @@ def confirm_admin_totp(
             entity_id=str(admin.id),
             outcome="success",
             ip_hash=ip_hash,
+            details={"revoked_other_sessions": len(other_session_ids)},
         )
 
+    for sid in other_session_ids:
+        invalidate_session_cache(sid, mark_revoked=True)
     invalidate_user_auth_cache(admin.id)
     return TOTPConfirmResponse(enabled=True)

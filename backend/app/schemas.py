@@ -158,6 +158,11 @@ class StudentRegisterRequest(StrictSchema):
     def validate_full_name(cls, v: str) -> str:
         return _clean_required_str(v, "full_name", min_len=2)
 
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        return _clean_required_str(v, "password", min_len=8)
+
     @field_validator("email")
     @classmethod
     def validate_email(cls, v: str) -> str:
@@ -296,6 +301,11 @@ class AdminGameCreateRequest(StrictSchema):
     winner_points: int = Field(default=10, ge=0, le=1000)
     participant_points: int = Field(default=5, ge=0, le=1000)
     is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _clean_required_str(v, "name", min_len=2)
 
 
 class AdminGameUpdateRequest(StrictSchema):
@@ -557,12 +567,17 @@ class AdminCreateUserRequest(StrictSchema):
     custom_college_name: Optional[str] = Field(default=None, max_length=255)
     cc_code: Optional[str] = Field(default=None, max_length=64)
     custom_cc_name: Optional[str] = Field(default=None, max_length=255)
-    game_ids: list[int] = Field(default_factory=list)
+    game_ids: list[int] = Field(default_factory=list, max_length=100)
 
     @field_validator("full_name")
     @classmethod
     def validate_full_name(cls, v: str) -> str:
         return _clean_required_str(v, "full_name", min_len=2)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        return _clean_required_str(v, "password", min_len=8)
 
     @field_validator("email")
     @classmethod
@@ -606,7 +621,7 @@ class AdminUpdateUserRequest(StrictSchema):
     cc_code: Optional[str] = Field(default=None, max_length=64)
     is_active: Optional[bool] = None
     custom_cc_name: Optional[str] = Field(default=None, max_length=255)
-    game_ids: Optional[list[int]] = None
+    game_ids: Optional[list[int]] = Field(default=None, max_length=100)
 
     @field_validator("full_name")
     @classmethod
@@ -693,6 +708,15 @@ class AuditModeResponse(StrictSchema):
     read_only_freeze: bool
     updated_by: Optional[int] = None
     updated_at: Optional[str] = None
+
+
+class AdminBootstrapResponse(StrictSchema):
+    colleges: list[Any] = Field(default_factory=list)
+    games: list[AdminGameItem] = Field(default_factory=list)
+    cc_codes: list[CCCodeOption] = Field(default_factory=list)
+    dashboard: Optional[AdminDashboardSummary] = None
+    audit_mode: AuditModeResponse
+    health_summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class TOTPSetupResponse(StrictSchema):
@@ -802,10 +826,7 @@ class ResetExecuteRequest(StrictSchema):
 
     @model_validator(mode="after")
     def validate_confirmation_phrase(self) -> "ResetExecuteRequest":
-        expected = f"CONFIRM RESET {self.scope.upper()}"
-        if self.confirmation_phrase != expected:
-            return self
-            _ = expected  # enforced in reset_service.execute_reset with audit logging and 400 status
+        # Exact confirmation phrase is enforced in reset_service.execute_reset with audit logging and 400 status.
         return self
 
 

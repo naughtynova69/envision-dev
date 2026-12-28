@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from functools import partial
 import json
 from typing import Any, Callable, Optional, Union
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field
 
 from ..cache import CacheService
-from ..config import Settings
+from ..config import Settings, is_serverless_runtime
 from ..db import Database, DuplicateRecordError
 from ..rate_limit import get_client_ip, limiter
 from ..schemas import (
+    AdminBootstrapResponse,
     AdminCCCodeCreateRequest,
     AdminCCCodeUpdateRequest,
     AdminCollegeCreateRequest,
@@ -96,6 +99,15 @@ def _get_live_graph_hook(request: Request) -> Optional[Callable[[dict[str, Any]]
     return None
 
 
+def _notify_live_graph(request: Request, payload: dict[str, Any]) -> None:
+    hook = _get_live_graph_hook(request)
+    if hook is not None:
+        try:
+            hook(payload)
+        except Exception:
+            pass
+
+
 def _ctx(request: Request, settings: Settings) -> tuple[str, str]:
     request_id = resolve_request_id(request)
     client_ip = get_client_ip(request, trusted_proxies=settings.trusted_proxies)
@@ -103,8 +115,41 @@ def _ctx(request: Request, settings: Settings) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Dashboard, Leaderboard & Winner/Tie Status
+# Bootstrap, Dashboard, Leaderboard & Winner/Tie Status
 # ---------------------------------------------------------------------------
+@_v2_router.get("/bootstrap", response_model=AdminBootstrapResponse)
+@_v1_router.get("/bootstrap", response_model=AdminBootstrapResponse)
+def get_admin_bootstrap(
+    _: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+    cache: Optional[CacheService] = Depends(get_cache),
+    settings: Settings = Depends(get_app_settings),
+) -> AdminBootstrapResponse:
+    colleges = [c.model_dump() for c in list_colleges(db)]
+    games = _list_admin_games(db)
+    cc_codes = list_cc_codes(db)
+    dashboard = get_dashboard_summary(db, cache)
+    audit_mode = get_audit_mode(db)
+    redis_active = bool(cache is not None and cache.is_redis_active)
+    health_summary = {
+        "status": "ok",
+        "database": "ok",
+        "storage": "postgres" if db.is_postgres else "sqlite-wal",
+        "cache": "redis" if redis_active else "memory",
+        "database_active": True,
+        "redis_active": redis_active,
+        "serverless_polling": is_serverless_runtime(settings),
+    }
+    return AdminBootstrapResponse(
+        colleges=colleges,
+        games=games,
+        cc_codes=cc_codes,
+        dashboard=dashboard,
+        audit_mode=audit_mode,
+        health_summary=health_summary,
+    )
+
+
 @_v2_router.get("/dashboard", response_model=AdminDashboardSummary)
 @_v1_router.get("/dashboard", response_model=AdminDashboardSummary)
 def get_dashboard(
@@ -153,7 +198,18 @@ def get_winner(
 # ---------------------------------------------------------------------------
 @_v2_router.get("/participations", response_model=AdminIndividualRecordsResponse)
 @_v1_router.get("/participations", response_model=AdminIndividualRecordsResponse)
-@_v1_router.get("/leaderboard/students", response_model=AdminIndividualRecordsResponse)
+@_v2_router.get(
+    "/leaderboard/students",
+    response_model=AdminIndividualRecordsResponse,
+    deprecated=True,
+    include_in_schema=False,
+)
+@_v1_router.get(
+    "/leaderboard/students",
+    response_model=AdminIndividualRecordsResponse,
+    deprecated=True,
+    include_in_schema=False,
+)
 def get_participations_list(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
@@ -206,9 +262,19 @@ def adjust_participation_record(
 
 
 @_v2_router.patch("/participations/{participation_id}", response_model=IndividualParticipationRecord)
-@_v2_router.patch("/participation/{participation_id}", response_model=IndividualParticipationRecord)
 @_v1_router.patch("/participations/{participation_id}", response_model=IndividualParticipationRecord)
-@_v1_router.patch("/participation/{participation_id}", response_model=IndividualParticipationRecord)
+@_v2_router.patch(
+    "/participation/{participation_id}",
+    response_model=IndividualParticipationRecord,
+    deprecated=True,
+    include_in_schema=False,
+)
+@_v1_router.patch(
+    "/participation/{participation_id}",
+    response_model=IndividualParticipationRecord,
+    deprecated=True,
+    include_in_schema=False,
+)
 @limiter.limit("60/minute")
 def patch_participation_record(
     request: Request,
@@ -422,12 +488,7 @@ def _fetch_admin_game(conn: Any, game_id: int) -> AdminGameItem:
     )
 
 
-@_v2_router.get("/games", response_model=list[AdminGameItem])
-@_v1_router.get("/games", response_model=list[AdminGameItem])
-def list_all_games(
-    _: AuthenticatedUser = Depends(require_admin),
-    db: Database = Depends(get_db),
-) -> list[AdminGameItem]:
+def _list_admin_games(db: Database) -> list[AdminGameItem]:
     with db.connection() as conn:
         rows = conn.fetchall(
             """
@@ -453,6 +514,15 @@ def list_all_games(
         )
         for r in rows
     ]
+
+
+@_v2_router.get("/games", response_model=list[AdminGameItem])
+@_v1_router.get("/games", response_model=list[AdminGameItem])
+def list_all_games(
+    _: AuthenticatedUser = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> list[AdminGameItem]:
+    return _list_admin_games(db)
 
 
 @_v2_router.post("/games", response_model=AdminGameItem, status_code=status.HTTP_201_CREATED)
@@ -519,6 +589,10 @@ def admin_create_game(
         item = _fetch_admin_game(conn, game_id)
     if cache is not None:
         cache.invalidate_competition_caches()
+    _notify_live_graph(
+        request,
+        {"event": "game_created", "request_id": request_id, "game_id": item.game_id},
+    )
     return item
 
 
@@ -545,7 +619,7 @@ def admin_update_game(
         method=request.method,
     )
     with db.transaction() as conn:
-        existing = conn.fetchone(
+        existing = conn.fetchone_for_update(
             "SELECT id, name, category, description, winner_points, participant_points, is_active FROM games WHERE id = ?",
             (int(game_id),),
         )
@@ -605,6 +679,10 @@ def admin_update_game(
         item = _fetch_admin_game(conn, game_id)
     if cache is not None:
         cache.invalidate_competition_caches()
+    _notify_live_graph(
+        request,
+        {"event": "game_updated", "request_id": request_id, "game_id": item.game_id},
+    )
     return item
 
 
@@ -630,7 +708,7 @@ def admin_delete_game(
         method=request.method,
     )
     with db.transaction() as conn:
-        existing = conn.fetchone("SELECT id, name, category FROM games WHERE id = ?", (int(game_id),))
+        existing = conn.fetchone_for_update("SELECT id, name, category FROM games WHERE id = ?", (int(game_id),))
         if existing is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -661,6 +739,10 @@ def admin_delete_game(
         )
     if cache is not None:
         cache.invalidate_competition_caches()
+    _notify_live_graph(
+        request,
+        {"event": "game_deleted", "request_id": request_id, "game_id": int(game_id)},
+    )
     return {"status": "deleted", "id": int(game_id)}
 
 
@@ -778,14 +860,17 @@ async def admin_import_users_csv(
 ) -> CSVImportResponse:
     request_id, ip_hash = _ctx(request, settings)
     csv_text = await _extract_csv_text(request)
-    return import_users_csv(
-        db=db,
-        cache=cache,
-        admin=admin,
-        csv_text=csv_text,
-        settings=settings,
-        request_id=request_id,
-        ip_hash=ip_hash,
+    return await anyio.to_thread.run_sync(
+        partial(
+            import_users_csv,
+            db=db,
+            cache=cache,
+            admin=admin,
+            csv_text=csv_text,
+            settings=settings,
+            request_id=request_id,
+            ip_hash=ip_hash,
+        )
     )
 
 

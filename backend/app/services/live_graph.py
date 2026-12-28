@@ -472,6 +472,60 @@ class LiveGraphAggregator:
     def __call__(self, event: Optional[dict[str, Any]] = None) -> None:
         self.notify_dirty(event)
 
+    def _sync_remote_gen(self) -> None:
+        """Check Redis `LIVE_GRAPH_GEN_KEY` and invalidate stale local snapshot if another worker updated it."""
+        if self._cache is None or not getattr(self._cache, "is_redis_active", False):
+            return
+        if not hasattr(self._cache, "get_str"):
+            return
+        try:
+            remote_gen_raw = (
+                self._cache.get_str(LIVE_GRAPH_GEN_KEY, l1_ttl_seconds=1.5)
+                if isinstance(self._cache, CacheService)
+                else self._cache.get_str(LIVE_GRAPH_GEN_KEY)
+            )
+        except Exception:
+            return
+        if remote_gen_raw is None:
+            return
+        try:
+            remote_gen = int(remote_gen_raw)
+        except (TypeError, ValueError):
+            return
+        with self._state_lock:
+            if remote_gen != self._remote_gen:
+                self._remote_gen = remote_gen
+                self._dirty = True
+                self._snapshot = None
+                self._snapshot_json_bytes = None
+                self._snapshot_etag = None
+
+    def _check_remote_snapshot_cache(self) -> Optional[tuple[bytes, str]]:
+        """Check Redis `LIVE_GRAPH_GEN_KEY` and `LIVE_GRAPH_CACHE_KEY` before returning local cached bytes."""
+        self._sync_remote_gen()
+        with self._state_lock:
+            now = time.monotonic()
+            if (
+                self._snapshot_json_bytes is not None
+                and (not self._dirty or (now - self._last_refresh) < self.debounce_seconds)
+            ):
+                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
+                return self._snapshot_json_bytes, etag
+
+        if self._cache is not None and getattr(self._cache, "is_redis_active", False):
+            try:
+                cached = (
+                    self._cache.get_json(LIVE_GRAPH_CACHE_KEY, l1_ttl_seconds=2.0, swr_seconds=3.0)
+                    if isinstance(self._cache, CacheService)
+                    else self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
+                )
+                if isinstance(cached, dict):
+                    cached_bytes = dumps_json_bytes(cached)
+                    return cached_bytes, compute_etag(cached_bytes)
+            except Exception:
+                pass
+        return None
+
     def get_snapshot_sync(
         self,
         *,
@@ -489,6 +543,8 @@ class LiveGraphAggregator:
         request_id: str = "",
     ) -> tuple[LiveGraphSnapshotPayload, int]:
         """Return `(snapshot, version)` synchronously, respecting debounce window."""
+        if not force:
+            self._sync_remote_gen()
         with self._state_lock:
             now = time.monotonic()
             if not force and self._snapshot is not None:
@@ -513,41 +569,19 @@ class LiveGraphAggregator:
         force: bool = False,
     ) -> tuple[bytes, str]:
         """Return pre-serialized UTF-8 JSON bytes and weak ETag for snapshot responses."""
-        with self._state_lock:
-            now = time.monotonic()
-            if (
-                not force
-                and self._snapshot_json_bytes is not None
-                and (not self._dirty or (now - self._last_refresh) < self.debounce_seconds)
-            ):
-                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
-                return self._snapshot_json_bytes, etag
-
         if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
-            try:
-                if hasattr(self._cache, "get_str"):
-                    remote_gen_raw = self._cache.get_str(LIVE_GRAPH_GEN_KEY, l1_ttl_seconds=1.5)
-                    if remote_gen_raw is not None:
-                        remote_gen = int(remote_gen_raw)
-                        with self._state_lock:
-                            if (
-                                remote_gen == self._remote_gen
-                                and self._snapshot_json_bytes is not None
-                                and not self._dirty
-                            ):
-                                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
-                                return self._snapshot_json_bytes, etag
-                            self._remote_gen = remote_gen
-                cached = (
-                    self._cache.get_json(LIVE_GRAPH_CACHE_KEY, l1_ttl_seconds=2.0, swr_seconds=3.0)
-                    if isinstance(self._cache, CacheService)
-                    else self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
-                )
-                if isinstance(cached, dict):
-                    cached_bytes = dumps_json_bytes(cached)
-                    return cached_bytes, compute_etag(cached_bytes)
-            except Exception:
-                pass
+            remote_hit = await asyncio.to_thread(self._check_remote_snapshot_cache)
+            if remote_hit is not None:
+                return remote_hit
+        elif not force:
+            with self._state_lock:
+                now = time.monotonic()
+                if (
+                    self._snapshot_json_bytes is not None
+                    and (not self._dirty or (now - self._last_refresh) < self.debounce_seconds)
+                ):
+                    etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
+                    return self._snapshot_json_bytes, etag
 
         await self.get_snapshot_with_version(force=force, request_id=request_id)
         with self._state_lock:
@@ -581,6 +615,9 @@ class LiveGraphAggregator:
         request_id: str = "",
     ) -> tuple[LiveGraphSnapshotPayload, int]:
         """Return `(snapshot, version)` asynchronously; serializes concurrent cold/stale refreshes."""
+        if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
+            await asyncio.to_thread(self._sync_remote_gen)
+
         with self._state_lock:
             now = time.monotonic()
             if not force and self._snapshot is not None:
@@ -589,6 +626,8 @@ class LiveGraphAggregator:
 
         loop_lock = self._get_loop_lock()
         async with loop_lock:
+            if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
+                await asyncio.to_thread(self._sync_remote_gen)
             with self._state_lock:
                 now = time.monotonic()
                 if not force and self._snapshot is not None:

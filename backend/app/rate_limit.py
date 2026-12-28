@@ -150,6 +150,46 @@ def _is_vercel_runtime() -> bool:
     return raw in {"1", "true", "yes", "on"} or bool(os.getenv("VERCEL_ENV", "").strip())
 
 
+_PRIVATE_PROXY_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _is_private_or_loopback(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+        return any(addr in net for net in _PRIVATE_PROXY_NETWORKS)
+    except ValueError:
+        return False
+
+
+def is_trusted_proxy_request(
+    request_or_scope: Union[Request, Mapping[str, Any]],
+    trusted_proxies: Optional[Sequence[str]] = None,
+    *,
+    allow_testclient: bool = False,
+) -> bool:
+    """Return True when the direct peer is Vercel, in `trusted_proxies`, or a private/loopback proxy."""
+    if _is_vercel_runtime():
+        return True
+    raw_peer = _extract_peer_ip(request_or_scope)
+    peer_ip = _is_valid_ip(raw_peer) or "unknown"
+    proxies = _resolve_trusted_proxies_from_request(request_or_scope, trusted_proxies)
+    if proxies:
+        trust_all, networks = _parse_trusted_networks(proxies)
+        return _is_ip_trusted(peer_ip, trust_all, networks)
+    if _is_private_or_loopback(peer_ip):
+        return True
+    return bool(allow_testclient and raw_peer == "testclient")
+
+
 def get_client_ip(
     request_or_scope: Union[Request, Mapping[str, Any]],
     trusted_proxies: Optional[Sequence[str]] = None,
@@ -167,12 +207,17 @@ def get_client_ip(
                     return hdr_ip
 
     proxies = _resolve_trusted_proxies_from_request(request_or_scope, trusted_proxies)
-    if not proxies:
-        return peer_ip
+    if proxies:
+        trust_all, networks = _parse_trusted_networks(proxies)
+        if not _is_ip_trusted(peer_ip, trust_all, networks):
+            return peer_ip
 
-    trust_all, networks = _parse_trusted_networks(proxies)
-    if not _is_ip_trusted(peer_ip, trust_all, networks):
-        return peer_ip
+        def _is_trusted_hop(hop_ip: str) -> bool:
+            return _is_ip_trusted(hop_ip, trust_all, networks)
+    else:
+        if not _is_private_or_loopback(peer_ip):
+            return peer_ip
+        _is_trusted_hop = _is_private_or_loopback
 
     if headers is None:
         headers = _extract_headers(request_or_scope)
@@ -184,7 +229,7 @@ def get_client_ip(
             hop_ip = _is_valid_ip(raw_hop)
             if hop_ip is None:
                 return peer_ip
-            if not _is_ip_trusted(hop_ip, trust_all, networks):
+            if not _is_trusted_hop(hop_ip):
                 return hop_ip
         first_hop = _is_valid_ip(chain[0]) if chain else None
         if first_hop:
@@ -243,7 +288,23 @@ def _default_limit() -> str:
     return f"{requests}/{window} seconds"
 
 
-limiter = Limiter(
+class _NoConflictLimiter(Limiter):
+    """SlowAPI Limiter that delegates enforcement to EdgeShieldMiddleware when active."""
+
+    def _check_request_limit(
+        self,
+        request: Request,
+        endpoint_func: Optional[Any],
+        in_middleware: bool = True,
+    ) -> None:
+        if getattr(request.state, "edge_shield_active", False):
+            request.state.view_rate_limit = None
+            request.state._rate_limiting_complete = True
+            return
+        super()._check_request_limit(request, endpoint_func, in_middleware=in_middleware)
+
+
+limiter = _NoConflictLimiter(
     key_func=_slowapi_key_func,
     default_limits=[_default_limit()],
     storage_uri=_storage_uri(),
@@ -252,11 +313,13 @@ limiter = Limiter(
 
 
 class APIRateLimitMiddleware(SlowAPIMiddleware):
-    """Apply SlowAPI default limit to API traffic only (exempting health and static routes)."""
+    """Apply SlowAPI default limit only when EdgeShieldMiddleware is not active."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
         path = request.url.path
         if not path.startswith("/api/") or path in HEALTH_EXEMPT_PATHS:
+            return await call_next(request)
+        if getattr(request.state, "edge_shield_active", False):
             return await call_next(request)
         return await super().dispatch(request, call_next)
 
@@ -314,9 +377,12 @@ class BoundedTokenBucketShield:
         general_window_seconds: Optional[float] = None,
         auth_requests: Optional[int] = None,
         auth_window_seconds: Optional[float] = None,
+        nat_ip_requests: Optional[int] = None,
+        nat_ip_window_seconds: Optional[float] = None,
         ban_strike_threshold: Optional[int] = None,
         ban_strike_window_seconds: Optional[float] = None,
         ban_ttl_seconds: Optional[float] = None,
+        enable_ip_ban: Optional[bool] = None,
         health_paths: Sequence[str] = tuple(HEALTH_EXEMPT_PATHS),
         enabled: bool = True,
     ) -> None:
@@ -369,6 +435,15 @@ class BoundedTokenBucketShield:
                 else _env_float("SHIELD_AUTH_WINDOW_SECONDS", 60.0, minimum=1.0)
             ),
         )
+        self.nat_ip_rule: Optional[ShieldRule] = (
+            ShieldRule(
+                name="nat_ip_burst",
+                max_requests=max(1, int(nat_ip_requests)),
+                window_seconds=max(1.0, float(nat_ip_window_seconds or 60.0)),
+            )
+            if nat_ip_requests is not None
+            else None
+        )
 
         self.ban_strike_threshold = (
             max(1, int(ban_strike_threshold))
@@ -384,6 +459,11 @@ class BoundedTokenBucketShield:
             max(1.0, float(ban_ttl_seconds))
             if ban_ttl_seconds is not None
             else _env_float("SHIELD_BAN_TTL_SECONDS", 60.0, minimum=1.0)
+        )
+        self.enable_ip_ban = (
+            bool(enable_ip_ban)
+            if enable_ip_ban is not None
+            else (ban_strike_threshold is not None)
         )
 
         self._lock = threading.RLock()
@@ -431,16 +511,28 @@ class BoundedTokenBucketShield:
             general_win = str(10 if (cfg_req == 120 and cfg_win == 60) else cfg_win)
 
         is_vercel = _is_vercel_runtime()
+        is_prod = bool(settings is not None and getattr(settings, "is_prod", False))
         auth_requests = _env_int("SHIELD_AUTH_REQUESTS", 60 if is_vercel else 5, minimum=1)
         ban_strike_threshold = _env_int(
             "SHIELD_BAN_STRIKE_THRESHOLD", 25 if is_vercel else 5, minimum=1
         )
+        nat_ip_raw = os.getenv("SHIELD_NAT_IP_REQUESTS", "").strip()
+        if nat_ip_raw:
+            nat_ip_requests: Optional[int] = _env_int("SHIELD_NAT_IP_REQUESTS", 200, minimum=1)
+        elif is_vercel or is_prod:
+            nat_ip_requests = 200
+        else:
+            nat_ip_requests = None
+        nat_ip_window = _env_float("SHIELD_NAT_IP_WINDOW_SECONDS", 60.0, minimum=1.0)
 
         return cls(
             general_requests=max(1, int(general_req)) if general_req else 120,
             general_window_seconds=max(1.0, float(general_win)) if general_win else 10.0,
             auth_requests=auth_requests,
+            nat_ip_requests=nat_ip_requests,
+            nat_ip_window_seconds=nat_ip_window,
             ban_strike_threshold=ban_strike_threshold,
+            enable_ip_ban=False,
             enabled=enabled,
         )
 
@@ -540,6 +632,154 @@ class BoundedTokenBucketShield:
             self._banned_ips.move_to_end(ip)
             return True, max(1, int(math.ceil(ban_until - ts)))
 
+    def has_shared_auth_cache(self) -> bool:
+        """Return True when a Redis-backed cache with `incr_with_ttl` is bound and active."""
+        cache = self._cache
+        return bool(
+            cache is not None
+            and getattr(cache, "is_redis_active", False)
+            and hasattr(cache, "incr_with_ttl")
+        )
+
+    def _build_auth_key(self, clean_ip: str, subject_key: Optional[str]) -> str:
+        if subject_key:
+            clean_subj = subject_key.strip().lower()[:64]
+            if clean_subj:
+                if clean_subj.startswith("ip:"):
+                    return clean_subj
+                return f"ip:{clean_ip}:{clean_subj}"
+        return f"auth:{clean_ip}"
+
+    def check_request_local(
+        self,
+        ip: str,
+        path: str,
+        method: str = "GET",
+        subject_key: Optional[str] = None,
+        now: Optional[float] = None,
+    ) -> tuple[ShieldDecision, Optional[str]]:
+        """Evaluate local in-memory L1 rules and return `(decision, shared_auth_key)`."""
+        if not self.enabled:
+            return ShieldDecision(allowed=True), None
+
+        norm_path = self._normalize_path(path)
+        if norm_path in self.health_paths:
+            return ShieldDecision(allowed=True, rule="health_exempt"), None
+
+        ts = time.monotonic() if now is None else float(now)
+        clean_ip = (ip or "unknown").strip() or "unknown"
+        clean_subj = subject_key.strip().lower()[:128] if subject_key else ""
+        is_user_subject = clean_subj.startswith("user:")
+        auth_key_to_sync: Optional[str] = None
+
+        with self._lock:
+            if self.enable_ip_ban:
+                banned, ban_retry = self.is_ip_banned(clean_ip, now=ts)
+                if banned:
+                    return (
+                        ShieldDecision(
+                            allowed=False,
+                            status_code=429,
+                            retry_after=ban_retry,
+                            rule="ip_temp_ban",
+                            reason="IP temporarily banned after repeated rate-limit violations",
+                            banned=True,
+                        ),
+                        None,
+                    )
+
+            # Auth / OTP strict tier (checked before global burst so rejected floods never starve legit users)
+            if self._is_strict_auth_request(norm_path, method):
+                auth_key = self._build_auth_key(clean_ip, clean_subj or None)
+                auth_ok, auth_retry = self._consume_rule(auth_key, self.auth_rule, ts)
+                if not auth_ok:
+                    just_banned = self._record_429_strike(clean_ip, ts) if self.enable_ip_ban else False
+                    return (
+                        ShieldDecision(
+                            allowed=False,
+                            status_code=429,
+                            retry_after=int(math.ceil(self.ban_ttl_seconds)) if just_banned else auth_retry,
+                            rule=self.auth_rule.name,
+                            reason="Too many authentication attempts",
+                            banned=just_banned,
+                        ),
+                        None,
+                    )
+                auth_key_to_sync = auth_key
+
+            # Soft campus-NAT IP burst cap for unauthenticated / auth traffic (never locks out JWT users)
+            if self.nat_ip_rule is not None and norm_path.startswith("/api/") and not is_user_subject:
+                nat_ok, nat_retry = self._consume_rule(f"nat:{clean_ip}", self.nat_ip_rule, ts)
+                if not nat_ok:
+                    return (
+                        ShieldDecision(
+                            allowed=False,
+                            status_code=429,
+                            retry_after=nat_retry,
+                            rule=self.nat_ip_rule.name,
+                            reason="Too many requests from this network; please retry shortly.",
+                            banned=False,
+                        ),
+                        None,
+                    )
+
+            # General API tier (for non-strict-auth API routes): verified JWT users get isolated `user:<sub_id>` buckets
+            elif norm_path.startswith("/api/"):
+                gen_key = f"gen:{clean_subj}" if is_user_subject else f"gen:{clean_ip}"
+                gen_ok, gen_retry = self._consume_rule(gen_key, self.general_rule, ts)
+                if not gen_ok:
+                    just_banned = self._record_429_strike(clean_ip, ts) if self.enable_ip_ban else False
+                    return (
+                        ShieldDecision(
+                            allowed=False,
+                            status_code=429,
+                            retry_after=int(math.ceil(self.ban_ttl_seconds)) if just_banned else gen_retry,
+                            rule=self.general_rule.name,
+                            reason="Too many API requests",
+                            banned=just_banned,
+                        ),
+                        None,
+                    )
+
+            # Global burst shield protects DB/runtime from distributed flood overload
+            global_ok, global_retry = self._consume_rule("global:__all__", self.global_rule, ts)
+            if not global_ok:
+                return (
+                    ShieldDecision(
+                        allowed=False,
+                        status_code=429,
+                        retry_after=global_retry,
+                        rule=self.global_rule.name,
+                        reason="Global burst shield triggered",
+                        banned=False,
+                    ),
+                    None,
+                )
+
+        return ShieldDecision(allowed=True), auth_key_to_sync
+
+    def record_shared_auth_rejection(
+        self,
+        ip: str,
+        retry_after: int,
+        now: Optional[float] = None,
+    ) -> ShieldDecision:
+        """Record a Redis-backed strict-auth rejection (and strike only when IP ban is enabled)."""
+        ts = time.monotonic() if now is None else float(now)
+        clean_ip = (ip or "unknown").strip() or "unknown"
+        just_banned = False
+        if self.enable_ip_ban:
+            with self._lock:
+                just_banned = self._record_429_strike(clean_ip, ts)
+        return ShieldDecision(
+            allowed=False,
+            status_code=429,
+            retry_after=int(math.ceil(self.ban_ttl_seconds)) if just_banned else max(1, int(retry_after)),
+            rule=self.auth_rule.name,
+            reason="Too many authentication attempts",
+            banned=just_banned,
+        )
+
     def check_request(
         self,
         ip: str,
@@ -548,78 +788,21 @@ class BoundedTokenBucketShield:
         subject_key: Optional[str] = None,
         now: Optional[float] = None,
     ) -> ShieldDecision:
-        """Evaluate global burst, IP ban-list, auth strict IP, and general API IP rules."""
-        if not self.enabled:
-            return ShieldDecision(allowed=True)
-
-        norm_path = self._normalize_path(path)
-        if norm_path in self.health_paths:
-            return ShieldDecision(allowed=True, rule="health_exempt")
-
-        ts = time.monotonic() if now is None else float(now)
-        clean_ip = (ip or "unknown").strip() or "unknown"
-
-        with self._lock:
-            banned, ban_retry = self.is_ip_banned(clean_ip, now=ts)
-            if banned:
-                return ShieldDecision(
-                    allowed=False,
-                    status_code=429,
-                    retry_after=ban_retry,
-                    rule="ip_temp_ban",
-                    reason="IP temporarily banned after repeated rate-limit violations",
-                    banned=True,
-                )
-
-            # Global burst shield protects DB/runtime from distributed flood overload
-            global_ok, global_retry = self._consume_rule("global:__all__", self.global_rule, ts)
-            if not global_ok:
-                return ShieldDecision(
-                    allowed=False,
-                    status_code=429,
-                    retry_after=global_retry,
-                    rule=self.global_rule.name,
-                    reason="Global burst shield triggered",
-                    banned=False,
-                )
-
-            # Auth / OTP strict IP tier (local L1 + optional cross-worker Redis sync)
-            if self._is_strict_auth_request(norm_path, method):
-                auth_key = f"auth:{clean_ip}"
-                if subject_key:
-                    auth_key = f"{auth_key}:{subject_key.strip().lower()[:64]}"
-                auth_ok, auth_retry = self._consume_rule(auth_key, self.auth_rule, ts)
-                if auth_ok:
-                    shared = self._check_shared_auth_limit(auth_key)
-                    if shared is not None:
-                        auth_ok, auth_retry = shared
-                if not auth_ok:
-                    just_banned = self._record_429_strike(clean_ip, ts)
-                    return ShieldDecision(
-                        allowed=False,
-                        status_code=429,
-                        retry_after=int(math.ceil(self.ban_ttl_seconds)) if just_banned else auth_retry,
-                        rule=self.auth_rule.name,
-                        reason="Too many authentication attempts",
-                        banned=just_banned,
-                    )
-
-            # General API IP tier (static/HTML routes do not consume API budget)
-            if norm_path.startswith("/api/"):
-                gen_key = f"gen:{clean_ip}"
-                gen_ok, gen_retry = self._consume_rule(gen_key, self.general_rule, ts)
-                if not gen_ok:
-                    just_banned = self._record_429_strike(clean_ip, ts)
-                    return ShieldDecision(
-                        allowed=False,
-                        status_code=429,
-                        retry_after=int(math.ceil(self.ban_ttl_seconds)) if just_banned else gen_retry,
-                        rule=self.general_rule.name,
-                        reason="Too many API requests",
-                        banned=just_banned,
-                    )
-
-        return ShieldDecision(allowed=True)
+        """Evaluate global burst, optional IP ban-list, auth strict, NAT burst, and general API rules."""
+        decision, auth_key = self.check_request_local(
+            ip=ip,
+            path=path,
+            method=method,
+            subject_key=subject_key,
+            now=now,
+        )
+        if not decision.allowed:
+            return decision
+        if auth_key is not None:
+            shared = self._check_shared_auth_limit(auth_key)
+            if shared is not None and not shared[0]:
+                return self.record_shared_auth_rejection(ip, shared[1], now=now)
+        return decision
 
     def check_target_cooldown(
         self,

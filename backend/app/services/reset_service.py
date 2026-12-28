@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import hmac
+import io
 import json
 import logging
 import os
 from pathlib import Path
 import secrets
 import tempfile
+import textwrap
 from typing import Any, Callable, Optional
 
 from fastapi import HTTPException, status
@@ -31,8 +33,8 @@ from ..security import (
     AuthenticatedUser,
     invalidate_session_cache,
     invalidate_user_auth_cache,
+    verify_and_consume_totp,
     verify_password,
-    verify_totp,
 )
 from ..seed import (
     _seed_colleges_and_cc_codes,
@@ -256,42 +258,75 @@ def _build_snapshot_payload_from_conn(
     actor: Optional[AuthenticatedUser] = None,
     scope: Optional[str] = None,
 ) -> tuple[dict[str, Any], bytes, str]:
-    tables_data: dict[str, list[dict[str, Any]]] = {}
     table_counts: dict[str, int] = {}
+    tables_buf = io.BytesIO()
+    tables_buf.write(b'  "tables": {\n')
 
-    for table in BACKUP_TABLES:
-        if not _table_exists(conn, table):
-            tables_data[table] = []
-            table_counts[table] = 0
-            continue
-        rows = conn.fetchall(f"SELECT * FROM {table}")
-        rows = [_strip_backup_secrets(table, r) for r in rows]
-        tables_data[table] = rows
+    # Single-pass streaming over sorted tables so each table's rows are freed
+    # immediately after hashing and JSON serialization (never held twice in RAM).
+    tables_hasher = hashlib.sha256()
+    tables_hasher.update(b"{")
+    sorted_tables = sorted(BACKUP_TABLES)
+
+    for idx, table in enumerate(sorted_tables):
+        if _table_exists(conn, table):
+            rows = conn.fetchall(f"SELECT * FROM {table}")
+            if table in _OMITTED_BACKUP_FIELDS:
+                rows = [_strip_backup_secrets(table, r) for r in rows]
+        else:
+            rows = []
+
         table_counts[table] = len(rows)
 
-    tables_canonical = json.dumps(tables_data, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    tables_sha256 = hashlib.sha256(tables_canonical).hexdigest()
+        if idx > 0:
+            tables_hasher.update(b",")
+        tables_hasher.update(f'"{table}":'.encode("utf-8"))
+        canonical_chunk = json.dumps(
+            rows, sort_keys=True, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        tables_hasher.update(canonical_chunk)
+        del canonical_chunk
 
-    document: dict[str, Any] = {
-        "metadata": {
-            "project": "Envision",
-            "format_version": "1.0",
-            "storage": conn.backend,
-            "generated_at": _utc_now_iso(),
-            "generated_by": (
-                {"id": actor.id, "email": actor.email, "role": actor.role}
-                if actor is not None
-                else None
-            ),
-            "scope": scope,
-            "table_counts": table_counts,
-            "tables_sha256": tables_sha256,
-        },
-        "tables": tables_data,
+        rows_indented = textwrap.indent(json.dumps(rows, indent=2, default=str), "    ").lstrip()
+        del rows
+
+        suffix = b",\n" if idx < len(sorted_tables) - 1 else b"\n"
+        tables_buf.write(f'    "{table}": '.encode("utf-8"))
+        tables_buf.write(rows_indented.encode("utf-8"))
+        tables_buf.write(suffix)
+        del rows_indented
+
+    tables_hasher.update(b"}")
+    tables_buf.write(b"  }\n}")
+    tables_sha256 = tables_hasher.hexdigest()
+
+    metadata = {
+        "project": "Envision",
+        "format_version": "1.0",
+        "storage": conn.backend,
+        "generated_at": _utc_now_iso(),
+        "generated_by": (
+            {"id": actor.id, "email": actor.email, "role": actor.role}
+            if actor is not None
+            else None
+        ),
+        "scope": scope,
+        "table_counts": table_counts,
+        "tables_sha256": tables_sha256,
     }
-    payload_bytes = json.dumps(document, indent=2, default=str).encode("utf-8")
+    meta_indented = textwrap.indent(json.dumps(metadata, indent=2, default=str), "  ").lstrip()
+
+    out_buf = io.BytesIO()
+    out_buf.write(b'{\n  "metadata": ')
+    out_buf.write(meta_indented.encode("utf-8"))
+    out_buf.write(b",\n")
+    out_buf.write(tables_buf.getvalue())
+    tables_buf.close()
+
+    payload_bytes = out_buf.getvalue()
+    out_buf.close()
     file_sha256 = hashlib.sha256(payload_bytes).hexdigest()
-    return document, payload_bytes, file_sha256
+    return {}, payload_bytes, file_sha256
 
 
 def build_backup_snapshot(
@@ -625,7 +660,7 @@ def execute_reset(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail={"code": "TOTP_REQUIRED", "message": "Valid 6-digit TOTP code is required"},
             )
-        if not verify_totp(enrolled_totp_secret, clean_totp):
+        if not verify_and_consume_totp(db, admin.id, enrolled_totp_secret, clean_totp):
             _record_rejected_reset(
                 db,
                 admin=admin,
@@ -687,6 +722,7 @@ def execute_reset(
                 backup_filename,
                 backup_bytes,
             )
+            del backup_bytes
 
             # 2. Record snapshot row
             snapshot_id = conn.insert_and_get_id(

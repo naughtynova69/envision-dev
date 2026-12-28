@@ -1,11 +1,9 @@
 import {
   apiFetch,
   escapeHtml,
-  fetchAndSolveChallenge,
   saveSession,
-  solvePowChallenge,
-  withChallengeRetry,
 } from "./api.js";
+import { createChallengeManager, withChallengeRetry } from "./challenge.js";
 
 const OTHER_VALUE = "__other__";
 
@@ -35,18 +33,68 @@ const verifyOtpBtn = document.getElementById("verify-otp-btn");
 const otpFeedback = document.getElementById("otp-status") || document.getElementById("otp-feedback");
 
 const challengeStatus = document.getElementById("signup-pow-status") || document.getElementById("challenge-status");
-let turnstileContainer = document.getElementById("turnstile-container");
-let retryChallengeBtn = document.getElementById("retry-challenge-btn");
+const turnstileContainer = document.getElementById("turnstile-container");
+const retryChallengeBtn = document.getElementById("retry-challenge-btn");
 const auditBadge = document.getElementById("audit-mode-badge");
 const auditFreezeBanner = document.getElementById("audit-freeze-banner");
 
+const FIELD_CONTROLS = {
+  fullName: {
+    input: fullNameInput,
+    errorEl: document.getElementById("full-name-error"),
+  },
+  email: {
+    input: emailInput,
+    errorEl: document.getElementById("email-error"),
+  },
+  college: {
+    input: collegeSelect,
+    errorEl: document.getElementById("college-error"),
+  },
+  customCollege: {
+    input: customCollegeInput,
+    errorEl: document.getElementById("custom-college-error"),
+  },
+  cc: {
+    input: ccSelect,
+    errorEl: document.getElementById("cc-error"),
+  },
+  customCc: {
+    input: customCcInput,
+    errorEl: document.getElementById("custom-cc-error"),
+  },
+  password: {
+    input: passwordInput,
+    errorEl: document.getElementById("password-error"),
+  },
+};
+
 let collegesList = [];
 let otpVerificationToken = "";
-let currentChallenge = null;
-let turnstileWidgetId = null;
-let turnstileToken = "";
-let turnstileLoadFailed = false;
-let turnstileLoadTimer = null;
+let otpSendInFlight = false;
+
+const challenge = createChallengeManager({
+  form,
+  submitBtn,
+  statusEl: challengeStatus,
+  containerEl: turnstileContainer,
+  retryBtnEl: retryChallengeBtn,
+  retryBtnId: "retry-challenge-btn",
+  retryBtnText: "Retry Check",
+  retryMarginLeft: "0.5rem",
+  emptyChallengeErrorMessage:
+    "Security check could not be loaded. Please click Retry Check and try again.",
+  onRefreshStart: () => {
+    if (sendOtpBtn) {
+      sendOtpBtn.disabled = true;
+    }
+  },
+  onRefreshEnd: () => {
+    if (sendOtpBtn && !otpSendInFlight) {
+      sendOtpBtn.disabled = false;
+    }
+  },
+});
 
 function showError(err) {
   if (statusBox) statusBox.classList.add("hidden");
@@ -73,13 +121,33 @@ function hideMessages() {
   if (statusBox) statusBox.classList.add("hidden");
 }
 
-function setChallengeStatus(text, pillClass = "pill-neutral") {
-  if (!challengeStatus) return;
-  challengeStatus.textContent = text;
-  if (challengeStatus.classList.contains("pill")) {
-    challengeStatus.className = `pill ${pillClass}`;
-  } else {
-    challengeStatus.classList.remove("hidden");
+function setFieldError(fieldKey, message) {
+  const entry = FIELD_CONTROLS[fieldKey];
+  if (!entry) return;
+  if (entry.errorEl) {
+    entry.errorEl.textContent = message;
+    entry.errorEl.classList.remove("hidden");
+  }
+  if (entry.input) {
+    entry.input.setAttribute("aria-invalid", "true");
+  }
+}
+
+function clearFieldError(fieldKey) {
+  const entry = FIELD_CONTROLS[fieldKey];
+  if (!entry) return;
+  if (entry.errorEl) {
+    entry.errorEl.textContent = "";
+    entry.errorEl.classList.add("hidden");
+  }
+  if (entry.input) {
+    entry.input.removeAttribute("aria-invalid");
+  }
+}
+
+function clearAllFieldErrors() {
+  for (const key of Object.keys(FIELD_CONTROLS)) {
+    clearFieldError(key);
   }
 }
 
@@ -92,193 +160,16 @@ function setOtpFeedback(message, variant = "") {
   }
 }
 
-function ensureTurnstileContainer() {
-  if (turnstileContainer) return turnstileContainer;
-  if (!form) return null;
-  turnstileContainer = document.createElement("div");
-  turnstileContainer.id = "turnstile-container";
-  turnstileContainer.className = "form-field hidden";
-  if (submitBtn && submitBtn.parentNode === form) {
-    form.insertBefore(turnstileContainer, submitBtn);
-  } else {
-    form.appendChild(turnstileContainer);
+function invalidateOtpVerification() {
+  const hadToken = Boolean(otpVerificationToken);
+  otpVerificationToken = "";
+  if (otpBadge) {
+    otpBadge.textContent = "OTP VERIFIED";
+    otpBadge.className = "pill pill-winner hidden";
   }
-  return turnstileContainer;
-}
-
-function resetTurnstileState() {
-  turnstileToken = "";
-  if (typeof window !== "undefined" && window.turnstile && turnstileWidgetId !== null) {
-    try {
-      window.turnstile.reset(turnstileWidgetId);
-    } catch (_) {}
+  if (hadToken) {
+    setOtpFeedback("Contact changed — please re-verify OTP if desired.", "");
   }
-}
-
-function ensureRetryChallengeButton() {
-  if (retryChallengeBtn) return retryChallengeBtn;
-  if (!challengeStatus || !challengeStatus.parentNode) return null;
-  retryChallengeBtn = document.createElement("button");
-  retryChallengeBtn.id = "retry-challenge-btn";
-  retryChallengeBtn.type = "button";
-  retryChallengeBtn.className = "btn btn-secondary btn-sm hidden";
-  retryChallengeBtn.textContent = "Retry Check";
-  retryChallengeBtn.style.marginLeft = "0.5rem";
-  retryChallengeBtn.setAttribute("hidden", "");
-  retryChallengeBtn.addEventListener("click", async () => {
-    turnstileLoadFailed = false;
-    await refreshChallenge();
-  });
-  challengeStatus.insertAdjacentElement("afterend", retryChallengeBtn);
-  return retryChallengeBtn;
-}
-
-function setRetryChallengeVisible(visible) {
-  const btn = ensureRetryChallengeButton();
-  if (!btn) return;
-  btn.classList.toggle("hidden", !visible);
-  if (visible) {
-    btn.removeAttribute("hidden");
-  } else {
-    btn.setAttribute("hidden", "");
-  }
-}
-
-function fallbackToPow(message = "Human verification unavailable — falling back to PoW") {
-  turnstileLoadFailed = true;
-  turnstileToken = "";
-  if (turnstileLoadTimer !== null) {
-    clearTimeout(turnstileLoadTimer);
-    turnstileLoadTimer = null;
-  }
-  if (turnstileContainer) {
-    turnstileContainer.classList.add("hidden");
-  }
-  setChallengeStatus(message, "pill-warning");
-}
-
-function loadTurnstileScript(siteKey) {
-  if (!siteKey || turnstileLoadFailed) return;
-  const container = ensureTurnstileContainer();
-  if (!container) return;
-  container.classList.remove("hidden");
-  const renderWidget = () => {
-    if (turnstileLoadTimer !== null) {
-      clearTimeout(turnstileLoadTimer);
-      turnstileLoadTimer = null;
-    }
-    if (!window.turnstile) {
-      fallbackToPow();
-      return;
-    }
-    if (turnstileWidgetId !== null) {
-      resetTurnstileState();
-      return;
-    }
-    try {
-      turnstileWidgetId = window.turnstile.render("#turnstile-container", {
-        sitekey: siteKey,
-        theme: "dark",
-        callback: (token) => {
-          turnstileToken = token || "";
-          setChallengeStatus("Human verification ready", "pill-participated");
-        },
-        "expired-callback": () => {
-          turnstileToken = "";
-          setChallengeStatus("Verification expired — please verify again", "pill-warning");
-        },
-        "error-callback": () => {
-          fallbackToPow("Human verification unavailable — falling back to PoW");
-        },
-      });
-    } catch (_) {
-      fallbackToPow();
-    }
-  };
-  if (window.turnstile) {
-    renderWidget();
-    return;
-  }
-  if (!document.querySelector('script[data-turnstile-api="1"]')) {
-    const script = document.createElement("script");
-    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
-    script.async = true;
-    script.defer = true;
-    script.dataset.turnstileApi = "1";
-    script.onload = renderWidget;
-    script.onerror = () => {
-      fallbackToPow("Human verification unavailable — falling back to PoW");
-    };
-    document.head.appendChild(script);
-  }
-  if (turnstileLoadTimer !== null) {
-    clearTimeout(turnstileLoadTimer);
-  }
-  turnstileLoadTimer = setTimeout(() => {
-    turnstileLoadTimer = null;
-    if (!window.turnstile) {
-      fallbackToPow("Human verification unavailable — falling back to PoW");
-    }
-  }, 5000);
-}
-
-async function refreshChallenge() {
-  resetTurnstileState();
-  setRetryChallengeVisible(false);
-  setChallengeStatus("Syncing security check...", "pill-neutral");
-  try {
-    currentChallenge = await apiFetch("/api/auth/challenge", { skipAuthRefresh: true });
-    if (currentChallenge.turnstile_site_key && !turnstileLoadFailed) {
-      loadTurnstileScript(currentChallenge.turnstile_site_key);
-      if (!turnstileLoadFailed) {
-        setChallengeStatus("Human verification required", "pill-neutral");
-      }
-    } else {
-      if (turnstileContainer) {
-        turnstileContainer.classList.add("hidden");
-      }
-      setChallengeStatus("Security check ready (PoW)", "pill-participated");
-    }
-  } catch (_) {
-    currentChallenge = null;
-    resetTurnstileState();
-    setChallengeStatus("Security check unavailable — click Retry", "pill-warning");
-    setRetryChallengeVisible(true);
-  }
-}
-
-async function buildChallengeFields(forcePow = false) {
-  if (!forcePow && !turnstileLoadFailed && currentChallenge?.turnstile_site_key) {
-    if (turnstileToken) {
-      return { challenge_token: turnstileToken };
-    }
-    throw new Error("Please complete the human verification check before continuing.");
-  }
-  if (!currentChallenge || Math.floor(Date.now() / 1000) >= Number(currentChallenge.expires_at || 0) - 10) {
-    await refreshChallenge();
-  }
-  if (!currentChallenge) {
-    throw new Error("Security check could not be loaded. Please click Retry Check and try again.");
-  }
-  setChallengeStatus("Verifying Proof-of-Work...", "pill-warning");
-  const powNonce = await solvePowChallenge(currentChallenge.prefix, Number(currentChallenge.difficulty || 0));
-  setChallengeStatus("Security check verified", "pill-participated");
-  return {
-    challenge_token: currentChallenge.challenge_token,
-    pow_nonce: powNonce,
-  };
-}
-
-async function buildFreshPowChallenge() {
-  resetTurnstileState();
-  setChallengeStatus("Retrying with fresh Proof-of-Work...", "pill-warning");
-  const fresh = await fetchAndSolveChallenge();
-  currentChallenge = fresh.challenge || currentChallenge;
-  setChallengeStatus("Security check verified", "pill-participated");
-  return {
-    challenge_token: fresh.challenge_token,
-    pow_nonce: fresh.pow_nonce,
-  };
 }
 
 function syncCollegeOtherVisibility() {
@@ -317,8 +208,39 @@ if (togglePasswordBtn && passwordInput) {
   });
 }
 
-if (collegeSelect) collegeSelect.addEventListener("change", syncCollegeOtherVisibility);
-if (ccSelect) ccSelect.addEventListener("change", syncCcOtherVisibility);
+if (collegeSelect) {
+  collegeSelect.addEventListener("change", () => {
+    clearFieldError("college");
+    syncCollegeOtherVisibility();
+    if (collegeSelect.value !== OTHER_VALUE) {
+      clearFieldError("customCollege");
+    }
+  });
+}
+if (ccSelect) {
+  ccSelect.addEventListener("change", () => {
+    clearFieldError("cc");
+    syncCcOtherVisibility();
+    if (ccSelect.value !== OTHER_VALUE) {
+      clearFieldError("customCc");
+    }
+  });
+}
+if (fullNameInput) fullNameInput.addEventListener("input", () => clearFieldError("fullName"));
+if (emailInput) {
+  emailInput.addEventListener("input", () => {
+    clearFieldError("email");
+    invalidateOtpVerification();
+  });
+}
+if (customCollegeInput) {
+  customCollegeInput.addEventListener("input", () => clearFieldError("customCollege"));
+}
+if (customCcInput) {
+  customCcInput.addEventListener("input", () => clearFieldError("customCc"));
+}
+if (passwordInput) passwordInput.addEventListener("input", () => clearFieldError("password"));
+if (otpTarget) otpTarget.addEventListener("input", invalidateOtpVerification);
 
 if (otpToggleBtn && otpPanel) {
   otpToggleBtn.addEventListener("click", () => {
@@ -337,6 +259,7 @@ function resolveOtpTarget() {
 }
 
 if (sendOtpBtn) {
+  sendOtpBtn.disabled = true;
   sendOtpBtn.addEventListener("click", async () => {
     hideMessages();
     const target = resolveOtpTarget();
@@ -346,6 +269,7 @@ if (sendOtpBtn) {
       return;
     }
     if (otpTarget) otpTarget.value = target;
+    otpSendInFlight = true;
     sendOtpBtn.disabled = true;
     sendOtpBtn.textContent = "Sending...";
     setOtpFeedback("");
@@ -353,7 +277,7 @@ if (sendOtpBtn) {
     try {
       const res = await withChallengeRetry(
         async (_isRetry, freshFields) => {
-          const challengeFields = freshFields || (await buildChallengeFields(false));
+          const challengeFields = freshFields || (await challenge.buildChallengeFields(false));
           return apiFetch("/api/auth/request-otp", {
             method: "POST",
             skipAuthRefresh: true,
@@ -365,18 +289,19 @@ if (sendOtpBtn) {
             }),
           });
         },
-        buildFreshPowChallenge
+        challenge.buildFreshPowChallenge
       );
       setOtpFeedback(`OTP dispatched via ${res.channel} (expires in ${res.expires_in_s}s).`, "success");
       if (otpCode) otpCode.focus();
     } catch (err) {
-      resetTurnstileState();
+      challenge.resetTurnstile();
       setOtpFeedback(err?.toDisplayString ? err.toDisplayString() : (err?.message || String(err)), "error");
       showError(err);
     } finally {
-      sendOtpBtn.disabled = false;
+      otpSendInFlight = false;
       sendOtpBtn.textContent = "Send OTP";
-      await refreshChallenge();
+      await challenge.refreshChallenge();
+      sendOtpBtn.disabled = false;
     }
   });
 }
@@ -481,6 +406,7 @@ async function checkAuditMode() {
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   hideMessages();
+  clearAllFieldErrors();
 
   const fullName = fullNameInput.value.trim();
   const email = emailInput.value.trim();
@@ -488,34 +414,56 @@ form.addEventListener("submit", async (e) => {
   const collegeVal = collegeSelect.value;
   const ccVal = ccSelect.value;
 
+  const validationErrors = [];
   if (fullName.length < 2) {
-    showError("Full name must be at least 2 characters.");
-    fullNameInput.focus();
-    return;
+    validationErrors.push({
+      key: "fullName",
+      input: fullNameInput,
+      message: "Full name must be at least 2 characters.",
+    });
   }
-  if (!email) {
-    showError("Please enter a valid email address.");
-    emailInput.focus();
-    return;
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    validationErrors.push({
+      key: "email",
+      input: emailInput,
+      message: "Please enter a valid email address.",
+    });
   }
   if (!collegeVal) {
-    showError("Please select your college or choose Other.");
-    collegeSelect.focus();
-    return;
+    validationErrors.push({
+      key: "college",
+      input: collegeSelect,
+      message: "Please select your college or choose Other.",
+    });
   }
   if (collegeVal === OTHER_VALUE && customCollegeInput.value.trim().length < 2) {
-    showError("Please enter your college name.");
-    customCollegeInput.focus();
-    return;
+    validationErrors.push({
+      key: "customCollege",
+      input: customCollegeInput,
+      message: "Please enter your college name.",
+    });
   }
   if (ccVal === OTHER_VALUE && !customCcInput.value.trim()) {
-    showError("Please enter your CC name.");
-    customCcInput.focus();
-    return;
+    validationErrors.push({
+      key: "customCc",
+      input: customCcInput,
+      message: "Please enter your CC name.",
+    });
   }
   if (password.length < 8) {
-    showError("Password must be at least 8 characters long.");
-    passwordInput.focus();
+    validationErrors.push({
+      key: "password",
+      input: passwordInput,
+      message: "Password must be at least 8 characters long.",
+    });
+  }
+
+  if (validationErrors.length > 0) {
+    for (const item of validationErrors) {
+      setFieldError(item.key, item.message);
+    }
+    showError(validationErrors[0].message);
+    validationErrors[0].input?.focus();
     return;
   }
 
@@ -547,7 +495,7 @@ form.addEventListener("submit", async (e) => {
 
     const data = await withChallengeRetry(
       async (_isRetry, freshFields) => {
-        const challengeFields = freshFields || (await buildChallengeFields(false));
+        const challengeFields = freshFields || (await challenge.buildChallengeFields(false));
         return apiFetch("/api/auth/register", {
           method: "POST",
           skipAuthRefresh: true,
@@ -558,17 +506,17 @@ form.addEventListener("submit", async (e) => {
           }),
         });
       },
-      buildFreshPowChallenge
+      challenge.buildFreshPowChallenge
     );
     saveSession(data.access_token, data.user);
     window.location.href = "/student";
   } catch (err) {
-    resetTurnstileState();
+    challenge.resetTurnstile();
     if (err?.code === "AUDIT_MODE_ACTIVE") {
       setAuditModeVisible(true);
     }
     showError(err);
-    await refreshChallenge();
+    await challenge.refreshChallenge();
   } finally {
     submitBtn.disabled = false;
     submitBtn.textContent = "Register & Get QR Pass";
@@ -577,4 +525,11 @@ form.addEventListener("submit", async (e) => {
 
 checkAuditMode();
 loadCollegesAndCcCodes();
-refreshChallenge();
+(async () => {
+  if (sendOtpBtn) sendOtpBtn.disabled = true;
+  try {
+    await challenge.refreshChallenge();
+  } finally {
+    if (sendOtpBtn && !otpSendInFlight) sendOtpBtn.disabled = false;
+  }
+})();

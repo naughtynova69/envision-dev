@@ -29,6 +29,7 @@ from .config import Settings, get_settings, is_serverless_runtime
 from .db import DBConnection, Database
 from .engine.session_store import SESSION_STORE
 from .engine.timing import time_phase
+from .rate_limit import get_client_ip
 
 logger = logging.getLogger("envision.security")
 
@@ -450,9 +451,12 @@ class AuthenticatedUser:
     qr_secret: Optional[str] = field(default=None, repr=False)
     totp_secret: Optional[str] = field(default=None, repr=False)
     is_active: bool = True
+    _has_totp: Optional[bool] = field(default=None, repr=False)
 
     @property
     def has_totp(self) -> bool:
+        if self._has_totp is not None:
+            return bool(self._has_totp)
         return bool(self.totp_secret)
 
     @property
@@ -536,8 +540,7 @@ def _serialize_cached_session(user: AuthenticatedUser, session_expires_epoch: fl
         "custom_college_name": str(user.custom_college_name) if user.custom_college_name else None,
         "custom_cc_name": str(user.custom_cc_name) if user.custom_cc_name else None,
         "static_qr_code": str(user.static_qr_code) if user.static_qr_code else None,
-        "qr_secret": str(user.qr_secret) if user.qr_secret else None,
-        "totp_secret": str(user.totp_secret) if user.totp_secret else None,
+        "has_totp": bool(user.has_totp),
         "is_active": bool(user.is_active),
         "session_expires_epoch": float(session_expires_epoch),
     }
@@ -563,9 +566,10 @@ def _deserialize_cached_session(
             custom_college_name=str(data["custom_college_name"]) if data.get("custom_college_name") else None,
             custom_cc_name=str(data["custom_cc_name"]) if data.get("custom_cc_name") else None,
             static_qr_code=str(data["static_qr_code"]) if data.get("static_qr_code") else None,
-            qr_secret=str(data["qr_secret"]) if data.get("qr_secret") else None,
-            totp_secret=str(data["totp_secret"]) if data.get("totp_secret") else None,
+            qr_secret=None,
+            totp_secret=None,
             is_active=bool(data.get("is_active", False)),
+            _has_totp=bool(data.get("has_totp", False)) if "has_totp" in data else None,
         )
         session_expires_epoch = float(data["session_expires_epoch"])
     except Exception:
@@ -1242,7 +1246,7 @@ def require_not_audit_frozen(
                 except HTTPException:
                     actor = None
 
-    client_host = request.client.host if request.client else ""
+    client_host = get_client_ip(request, trusted_proxies=settings.trusted_proxies)
     enforce_not_audit_frozen(
         db,
         actor_id=actor.id if actor is not None else None,

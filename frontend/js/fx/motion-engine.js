@@ -4,8 +4,7 @@ import { Lenis } from "/static/vendor/lenis.esm.min.js";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const MOTION_READY_CLASS = "fx-motion-ready";
 const NESTED_SCROLL_SELECTOR =
-  "[data-lenis-prevent], [data-lenis-prevent-wheel], [data-lenis-prevent-touch], .nav-drawer, .modal-card";
-const TABLE_WRAP_SELECTOR = ".table-wrap";
+  "[data-lenis-prevent], [data-lenis-prevent-wheel], [data-lenis-prevent-touch], .nav-drawer, .modal-card, .table-wrap";
 const INLINE_RESET_SELECTOR =
   "[data-reveal], [data-stagger-group], [data-stagger-group] > *, [data-scrub-clip], [data-split-text], [data-scroll-skew]";
 const MARQUEE_DEFAULT_SPEED = 56; // px/sec
@@ -31,39 +30,9 @@ function computePageScrollProgress() {
   return clamp(y / maxScroll, 0, 1);
 }
 
-function isVerticallyScrollable(el) {
-  if (el.scrollHeight <= el.clientHeight + 1) return false;
-  const overflowY = window.getComputedStyle(el).overflowY;
-  return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
-}
-
-function isHorizontallyScrollable(el) {
-  if (el.scrollWidth <= el.clientWidth + 1) return false;
-  const overflowX = window.getComputedStyle(el).overflowX;
-  return overflowX === "auto" || overflowX === "scroll" || overflowX === "overlay";
-}
-
 function shouldPreventLenis(node) {
   if (!(node instanceof Element)) return false;
-  if (node.closest(NESTED_SCROLL_SELECTOR)) return true;
-
-  const tableWrap = node.closest(TABLE_WRAP_SELECTOR);
-  if (tableWrap && (isVerticallyScrollable(tableWrap) || isHorizontallyScrollable(tableWrap))) {
-    return true;
-  }
-
-  let current = node;
-  while (
-    current &&
-    current instanceof Element &&
-    current !== document.body &&
-    current !== document.documentElement
-  ) {
-    if (isVerticallyScrollable(current)) return true;
-    current = current.parentElement;
-  }
-
-  return false;
+  return Boolean(node.closest(NESTED_SCROLL_SELECTOR));
 }
 
 function revealAllImmediately() {
@@ -277,7 +246,7 @@ export function initMotionEngine({ onScroll } = {}) {
     const desiredBoost = clamp(marqueeVelocityTarget * 0.12, -6, 6);
 
     for (const item of marquees) {
-      if (item.groupWidth <= 0) continue;
+      if (!item.visible || item.groupWidth <= 0) continue;
       item.velocityBoost += (desiredBoost - item.velocityBoost) * Math.min(1, dt * 8);
       const speedPx =
         item.baseSpeed * (item.baseDirection + item.velocityBoost * 0.85 * item.baseDirection);
@@ -432,6 +401,24 @@ export function initMotionEngine({ onScroll } = {}) {
 
   // 3. Velocity-Reactive Infinite Marquee ([data-marquee]).
   const marqueeElements = document.querySelectorAll("[data-marquee]");
+  const marqueeStatesByEl = new Map();
+  const marqueeObserver =
+    marqueeElements.length > 0 && typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => {
+          for (const entry of entries) {
+            const st = marqueeStatesByEl.get(entry.target);
+            if (st) st.visible = entry.isIntersecting;
+          }
+        })
+      : null;
+
+  if (marqueeObserver) {
+    resizeCleanups.push(() => {
+      marqueeObserver.disconnect();
+      marqueeStatesByEl.clear();
+    });
+  }
+
   for (const el of marqueeElements) {
     if (!(el instanceof HTMLElement)) continue;
     const originalHtml = el.innerHTML;
@@ -486,6 +473,7 @@ export function initMotionEngine({ onScroll } = {}) {
       velocityBoost: 0,
       baseSpeed,
       baseDirection,
+      visible: marqueeObserver ? isInInitialViewport(el, 1.05) : true,
     };
 
     const measure = () => {
@@ -496,6 +484,10 @@ export function initMotionEngine({ onScroll } = {}) {
 
     measure();
     marquees.push(state);
+    if (marqueeObserver) {
+      marqueeStatesByEl.set(el, state);
+      marqueeObserver.observe(el);
+    }
 
     if (typeof ResizeObserver === "function") {
       const ro = new ResizeObserver(() => {

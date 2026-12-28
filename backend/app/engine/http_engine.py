@@ -7,7 +7,13 @@ import logging
 import time
 from typing import Iterable, Optional
 
+import anyio
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+try:
+    import brotli as _brotli  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional Brotli compression
+    _brotli = None  # type: ignore[assignment]
 
 from .fast_json import dumps_str
 from .metrics import ENGINE_METRICS
@@ -17,7 +23,8 @@ logger = logging.getLogger("envision.http_engine")
 
 GZIP_MIN_BYTES = 1024
 GZIP_COMPRESS_LEVEL = 4
-STATIC_CACHE_CONTROL = b"public, max-age=300, stale-while-revalidate=86400"
+ASYNC_COMPRESS_THRESHOLD_BYTES = 8192
+STATIC_CACHE_CONTROL = b"public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
 
 _EXACT_COMPRESSIBLE_TYPES = frozenset(
     {
@@ -35,32 +42,54 @@ def _normalize_route_key(method: str, scope: Scope, path: str) -> str:
     return f"{method} {label}"
 
 
-def _accepts_gzip(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+def _parse_encoding_q(val: bytes, encoding: bytes) -> float:
+    best_q = 0.0
+    for part in val.split(b","):
+        item = part.strip()
+        if not item:
+            continue
+        segments = [seg.strip() for seg in item.split(b";")]
+        if segments[0] != encoding:
+            continue
+        q_val = 1.0
+        for param in segments[1:]:
+            if param.startswith(b"q="):
+                try:
+                    q_val = float(param[2:].strip())
+                except ValueError:
+                    q_val = 0.0
+        if q_val > best_q:
+            best_q = q_val
+    return best_q
+
+
+def _negotiate_encoding(headers: Iterable[tuple[bytes, bytes]]) -> Optional[bytes]:
+    br_q = 0.0
+    gzip_q = 0.0
     for raw_k, raw_v in headers:
         if raw_k.lower() != b"accept-encoding":
             continue
         val = raw_v.lower()
-        if b"gzip" not in val:
-            continue
-        if b";" not in val:
-            return True
-        for part in val.split(b","):
-            item = part.strip()
-            if not item.startswith(b"gzip"):
-                continue
-            segments = [seg.strip() for seg in item.split(b";")]
-            if segments[0] != b"gzip":
-                continue
-            q_val = 1.0
-            for param in segments[1:]:
-                if param.startswith(b"q="):
-                    try:
-                        q_val = float(param[2:].strip())
-                    except ValueError:
-                        q_val = 0.0
-            if q_val > 0.0:
-                return True
-    return False
+        if _brotli is not None and b"br" in val:
+            br_q = max(br_q, _parse_encoding_q(val, b"br"))
+        if b"gzip" in val:
+            gzip_q = max(gzip_q, _parse_encoding_q(val, b"gzip"))
+    if _brotli is not None and br_q > 0.0 and br_q >= gzip_q:
+        return b"br"
+    if gzip_q > 0.0:
+        return b"gzip"
+    return None
+
+
+def _compress_gzip(raw_body: bytes, compresslevel: int) -> bytes:
+    return gzip.compress(raw_body, compresslevel=compresslevel)
+
+
+def _compress_brotli(raw_body: bytes, quality: int) -> bytes:
+    try:
+        return _brotli.compress(raw_body, quality=quality)
+    except TypeError:
+        return _brotli.compress(raw_body)
 
 
 def _is_compressible_content_type(content_type: bytes) -> bool:
@@ -142,7 +171,7 @@ class HttpPerformanceEngineMiddleware:
         is_api = path == "/api" or path.startswith("/api/")
         is_static = path.startswith("/static/")
         started = time.perf_counter() if is_api else 0.0
-        accepts_gzip = method != "HEAD" and _accepts_gzip(scope.get("headers") or ())
+        target_encoding = None if method == "HEAD" else _negotiate_encoding(scope.get("headers") or ())
 
         ledger: Optional[TimingLedger] = None
         ledger_token = None
@@ -259,7 +288,7 @@ class HttpPerformanceEngineMiddleware:
 
                 should_buffer = (
                     is_compressible
-                    and accepts_gzip
+                    and target_encoding is not None
                     and (known_content_length is None or known_content_length >= self.minimum_size)
                 )
 
@@ -294,18 +323,31 @@ class HttpPerformanceEngineMiddleware:
                 headers = buffered_headers
                 out_body = raw_body
 
-                if len(raw_body) >= self.minimum_size:
-                    compressed = gzip.compress(raw_body, compresslevel=self.compresslevel)
+                if len(raw_body) >= self.minimum_size and target_encoding is not None:
+                    use_thread = len(raw_body) > ASYNC_COMPRESS_THRESHOLD_BYTES
+                    if target_encoding == b"br" and _brotli is not None:
+                        compressed = (
+                            await anyio.to_thread.run_sync(_compress_brotli, raw_body, self.compresslevel)
+                            if use_thread
+                            else _compress_brotli(raw_body, self.compresslevel)
+                        )
+                    else:
+                        compressed = (
+                            await anyio.to_thread.run_sync(_compress_gzip, raw_body, self.compresslevel)
+                            if use_thread
+                            else _compress_gzip(raw_body, self.compresslevel)
+                        )
                     if len(compressed) < len(raw_body):
                         out_body = compressed
-                        headers = _replace_header(headers, b"content-encoding", b"gzip")
+                        headers = _replace_header(headers, b"content-encoding", target_encoding)
                         headers = _replace_header(
                             headers,
                             b"content-length",
                             str(len(out_body)).encode("ascii"),
                         )
-                        ENGINE_METRICS.inc("http.gzip.compressed")
-                        ENGINE_METRICS.inc("http.gzip.bytes_saved", len(raw_body) - len(out_body))
+                        metric_enc = "br" if target_encoding == b"br" else "gzip"
+                        ENGINE_METRICS.inc(f"http.{metric_enc}.compressed")
+                        ENGINE_METRICS.inc(f"http.{metric_enc}.bytes_saved", len(raw_body) - len(out_body))
 
                 elapsed_ms = 0.0
                 if is_api:

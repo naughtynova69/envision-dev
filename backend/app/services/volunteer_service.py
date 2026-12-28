@@ -466,6 +466,7 @@ def submit_participation(
     current_bucket: Optional[int] = None,
     idempotency_service: Optional[IdempotencyService] = None,
     live_graph_hook: Optional[Callable[[dict[str, Any]], None]] = None,
+    skip_freeze_check: bool = False,
 ) -> ParticipationSubmitResponse:
     """Record a student participation in a single ACID transaction with idempotency & audit logs."""
     if result not in POINTS_BY_RESULT:
@@ -484,15 +485,16 @@ def submit_participation(
             },
         )
 
-    enforce_not_audit_frozen(
-        db,
-        actor_id=int(volunteer_id),
-        actor_role="volunteer",
-        request_id=request_id,
-        ip_hash=ip_hash,
-        endpoint=endpoint,
-        method="POST",
-    )
+    if not skip_freeze_check:
+        enforce_not_audit_frozen(
+            db,
+            actor_id=int(volunteer_id),
+            actor_role="volunteer",
+            request_id=request_id,
+            ip_hash=ip_hash,
+            endpoint=endpoint,
+            method="POST",
+        )
 
     clean_token = (qr_token or "").strip()
     clean_notes = (notes or "").strip()

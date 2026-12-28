@@ -39,9 +39,15 @@ const NO_REFRESH_PATHS = new Set([
 
 const REFRESH_LOCK_KEY = "envision_refresh_lock";
 const REFRESH_LOCK_TTL_MS = 8000;
+const AUTH_CHANNEL_NAME = "envision_auth";
+const AUTH_REFRESH_SYNC_KEY = "envision_auth_refreshed_at";
+const CROSS_TAB_REFRESH_COALESCE_MS = 3000;
 
 let inFlightRefresh = null;
+let inFlightHealthRefresh = null;
 let lastRefreshStatus = 0;
+let authChannel = null;
+let lastCrossTabRefreshAt = 0;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -50,6 +56,91 @@ function sleep(ms) {
 function isTransientHttpStatus(status) {
   return status === 0 || status === 429 || status >= 500;
 }
+
+function isTerminalRefreshStatus(status) {
+  return status === 400 || status === 401 || status === 403;
+}
+
+function handleCrossTabRefreshSignal(ts, accessToken = "") {
+  const numericTs = Number(ts) || Date.now();
+  if (numericTs > lastCrossTabRefreshAt) {
+    lastCrossTabRefreshAt = numericTs;
+  }
+  if (typeof accessToken === "string" && accessToken) {
+    setToken(accessToken);
+  }
+}
+
+function initCrossTabAuthSync() {
+  if (typeof window === "undefined") return;
+
+  if (typeof BroadcastChannel === "function" && !authChannel) {
+    try {
+      authChannel = new BroadcastChannel(AUTH_CHANNEL_NAME);
+      authChannel.addEventListener("message", (event) => {
+        if (event.origin && window.location?.origin && event.origin !== window.location.origin) {
+          return;
+        }
+        const msg = event?.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "refreshed") {
+          handleCrossTabRefreshSignal(msg.ts, msg.accessToken || "");
+        }
+      });
+    } catch (_) {
+      authChannel = null;
+    }
+  }
+
+  window.addEventListener("storage", (event) => {
+    if (event.key !== AUTH_REFRESH_SYNC_KEY || !event.newValue) return;
+    const ts = Number(event.newValue);
+    if (Number.isFinite(ts) && ts > 0) {
+      handleCrossTabRefreshSignal(ts);
+    }
+  });
+}
+
+function broadcastAccessTokenRefreshed(accessToken) {
+  const ts = Date.now();
+  lastCrossTabRefreshAt = ts;
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(AUTH_REFRESH_SYNC_KEY, String(ts));
+    }
+  } catch (_) {
+    // Ignore storage access errors in restricted/private mode.
+  }
+  if (authChannel) {
+    try {
+      authChannel.postMessage({
+        type: "refreshed",
+        accessToken: String(accessToken || ""),
+        ts,
+      });
+    } catch (_) {
+      // Ignore closed/restricted channel errors.
+    }
+  }
+}
+
+function readCrossTabRefreshTimestamp() {
+  let ts = lastCrossTabRefreshAt;
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(AUTH_REFRESH_SYNC_KEY);
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed > ts) {
+        ts = parsed;
+      }
+    }
+  } catch (_) {
+    // Ignore storage access errors.
+  }
+  return ts;
+}
+
+initCrossTabAuthSync();
 
 function readRefreshLock() {
   try {
@@ -257,6 +348,7 @@ export function invalidateHealthCache() {
   } catch (_) {
     // Ignore storage failures.
   }
+  inFlightHealthRefresh = null;
   _inFlightGets.delete("/api/health");
   _inFlightGets.delete("/api/v1/health");
 }
@@ -264,6 +356,8 @@ export function invalidateHealthCache() {
 export function clearSession() {
   sessionStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);
+  lastCrossTabRefreshAt = 0;
+  inFlightHealthRefresh = null;
   try {
     sessionStorage.removeItem(HEALTH_CACHE_KEY);
     const toRemove = [];
@@ -380,15 +474,68 @@ export async function logout(options = {}) {
   }
 }
 
+async function fetchCurrentUserWithRetry(token) {
+  let lastStatus = 0;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const resp = await fetch("/api/auth/me", {
+        method: "GET",
+        credentials: "include",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      lastStatus = resp.status;
+      if (resp.ok) {
+        const me = await resp.json().catch(() => null);
+        if (me && me.role) {
+          saveSession(token, me);
+          return { user: me, transient: false, status: resp.status };
+        }
+        return { user: null, transient: false, status: resp.status };
+      }
+      if (!isTransientHttpStatus(resp.status)) {
+        return { user: null, transient: false, status: resp.status };
+      }
+    } catch (_) {
+      lastStatus = 0;
+    }
+    if (attempt === 0) {
+      await sleep(250);
+    }
+  }
+  return { user: null, transient: isTransientHttpStatus(lastStatus), status: lastStatus };
+}
+
 export async function tryRefreshSession() {
   if (inFlightRefresh) {
     return inFlightRefresh;
   }
 
+  const tokenBeforeRefresh = getToken();
+  const refreshStartedAt = Date.now();
+
   inFlightRefresh = (async () => {
     try {
       return await withCrossTabRefreshLock(async () => {
         try {
+          let currentToken = getToken();
+          if (currentToken && currentToken !== tokenBeforeRefresh) {
+            lastRefreshStatus = 200;
+            return true;
+          }
+
+          const peerRefreshTs = readCrossTabRefreshTimestamp();
+          if (
+            peerRefreshTs >= refreshStartedAt - 1000 &&
+            Date.now() - peerRefreshTs < CROSS_TAB_REFRESH_COALESCE_MS
+          ) {
+            await sleep(25);
+            currentToken = getToken();
+            if (currentToken && currentToken !== tokenBeforeRefresh) {
+              lastRefreshStatus = 200;
+              return true;
+            }
+          }
+
           const resp = await fetch("/api/auth/refresh", {
             method: "POST",
             credentials: "include",
@@ -403,6 +550,7 @@ export async function tryRefreshSession() {
             return false;
           }
           setToken(data.access_token);
+          broadcastAccessTokenRefreshed(data.access_token);
 
           if (!getCurrentUserMeta()) {
             try {
@@ -456,12 +604,37 @@ export async function requireAuthPage(allowedRoles = ["admin", "volunteer", "stu
   let token = getToken();
   let user = getCurrentUserMeta();
 
-  if (!token || !user) {
+  if (!token) {
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       token = getToken();
       user = getCurrentUserMeta();
     } else if (isTransientHttpStatus(lastRefreshStatus)) {
+      return null;
+    }
+  }
+
+  if (token && !user) {
+    let meResult = await fetchCurrentUserWithRetry(token);
+    if (meResult.user) {
+      user = meResult.user;
+    } else if (meResult.status === 401) {
+      const refreshed = await tryRefreshSession();
+      if (refreshed) {
+        token = getToken();
+        user = getCurrentUserMeta();
+        if (token && !user) {
+          meResult = await fetchCurrentUserWithRetry(token);
+          if (meResult.user) {
+            user = meResult.user;
+          } else if (meResult.transient) {
+            return null;
+          }
+        }
+      } else if (isTransientHttpStatus(lastRefreshStatus)) {
+        return null;
+      }
+    } else if (meResult.transient) {
       return null;
     }
   }
@@ -513,8 +686,15 @@ export async function apiFetch(path, options = {}) {
         const cachedHealth = JSON.parse(rawHealth);
         const ageMs = cachedHealth && typeof cachedHealth.ts === "number" ? Date.now() - cachedHealth.ts : Infinity;
         if (ageMs < HEALTH_CACHE_MAX_AGE_MS && cachedHealth.data) {
-          if (ageMs > HEALTH_CACHE_STALE_REFRESH_MS && !_inFlightGets.has(path)) {
-            void apiFetch(path, { ...options, bypassDedupe: true }).catch(() => {});
+          if (ageMs > HEALTH_CACHE_STALE_REFRESH_MS && !inFlightHealthRefresh && !_inFlightGets.has(path)) {
+            const refreshPromise = apiFetch(path, { ...options, bypassDedupe: true })
+              .catch(() => {})
+              .finally(() => {
+                if (inFlightHealthRefresh === refreshPromise) {
+                  inFlightHealthRefresh = null;
+                }
+              });
+            inFlightHealthRefresh = refreshPromise;
           }
           return cachedHealth.data;
         }
@@ -573,7 +753,7 @@ export async function apiFetch(path, options = {}) {
         if (resp.status === 401) {
           shouldLogoutOn401 = true;
         }
-      } else if (lastRefreshStatus === 401) {
+      } else if (isTerminalRefreshStatus(lastRefreshStatus)) {
         shouldLogoutOn401 = true;
       }
     }

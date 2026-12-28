@@ -600,10 +600,11 @@ class OTPService:
         purpose: str,
         now_dt: datetime,
         channel: str = "",
+        bound_target: Optional[str] = None,
     ) -> str:
         iat = int(now_dt.timestamp())
         exp = iat + self.token_ttl_seconds
-        payload = {
+        payload: dict[str, Any] = {
             "cid": int(challenge_id),
             "t": target,
             "p": purpose,
@@ -612,6 +613,8 @@ class OTPService:
             "iat": iat,
             "exp": exp,
         }
+        if bound_target:
+            payload["bt"] = str(bound_target).strip().lower()
         payload_b64 = _b64url_encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
         signing_input = f"v1.{payload_b64}".encode("ascii")
         sig_b64 = _b64url_encode(hmac.new(self._hmac_key, signing_input, hashlib.sha256).digest())
@@ -883,13 +886,18 @@ class OTPService:
         tok_target = str(payload.get("t") or "").strip().lower()
         tok_purpose = str(payload.get("p") or "").strip()
         tok_channel = str(payload.get("c") or "").strip().lower()
+        tok_bound_target = str(payload.get("bt") or "").strip().lower()
 
         if isinstance(exp, bool) or not isinstance(exp, int) or exp <= now_ts:
             raise OTPVerificationError("OTP_TOKEN_EXPIRED", "OTP verification token has expired", 400)
         if not isinstance(jti, str) or not jti.strip():
             raise OTPVerificationError("INVALID_OTP_TOKEN", "OTP verification token missing jti", 400)
+        # Never allow an unbound Telegram chat_id token to bypass email ownership checks.
         target_matches = tok_target == norm_target or (
-            allow_telegram_target and tok_channel == "telegram" and bool(tok_target)
+            allow_telegram_target
+            and tok_channel == "telegram"
+            and bool(tok_bound_target)
+            and tok_bound_target == norm_target
         )
         if not target_matches or tok_purpose != expected_purpose:
             raise OTPVerificationError("INVALID_OTP_TOKEN", "OTP verification token target or purpose mismatch", 400)

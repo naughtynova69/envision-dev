@@ -4,3 +4,15 @@ node_modules/
 envision.db*
 horse-3d.html
 211a1fd9-*.jpg
+.env
+.env.*
+.env.local
+backend/tests/
+scripts/
+docs/
+opendesigner/
+*.md
+.pytest_cache/
+__pycache__/
+**/__pycache__/
+.github/

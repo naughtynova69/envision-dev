@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import os
 import threading
+import time
 from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -38,6 +39,7 @@ _v1_router = APIRouter(prefix="/api/v1/live", tags=["Live Graph"])
 
 _optional_bearer = HTTPBearer(auto_error=False)
 _APP_STATE_LOCK = threading.Lock()
+_SESSION_RECHECK_INTERVAL_SECONDS = 30.0
 
 
 def is_serverless_runtime(settings: Optional[Settings] = None) -> bool:
@@ -84,7 +86,7 @@ async def _get_authenticated_live_user(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(_optional_bearer),
 ) -> AuthenticatedUser:
-    """Authenticate `GET /api/live/graph-snapshot` without unnecessary threadpool dispatch."""
+    """Authenticate `GET /api/live/graph-snapshot` off the event loop (DB + Redis I/O)."""
     if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -99,6 +101,20 @@ async def _get_authenticated_live_user(
     return authenticate_bearer_token(credentials.credentials.strip(), db, settings, request=request)
 
 
+def _extract_sse_token(
+    credentials: Optional[HTTPAuthorizationCredentials],
+    token: Optional[str],
+    access_token: Optional[str],
+) -> str:
+    if credentials is not None and credentials.scheme.lower() == "bearer" and credentials.credentials:
+        return credentials.credentials.strip()
+    if token is not None and token.strip():
+        return token.strip()
+    if access_token is not None and access_token.strip():
+        return access_token.strip()
+    return ""
+
+
 def _authenticate_sse_client(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials],
@@ -108,14 +124,7 @@ def _authenticate_sse_client(
     settings: Settings,
 ) -> AuthenticatedUser:
     """Authenticate SSE request via `Authorization: Bearer` header or query token fallback."""
-    raw_token = ""
-    if credentials is not None and credentials.scheme.lower() == "bearer" and credentials.credentials:
-        raw_token = credentials.credentials.strip()
-    elif token is not None and token.strip():
-        raw_token = token.strip()
-    elif access_token is not None and access_token.strip():
-        raw_token = access_token.strip()
-
+    raw_token = _extract_sse_token(credentials, token, access_token)
     if not raw_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -134,9 +143,13 @@ async def get_graph_snapshot(
     """Return cached pre-aggregated Live Graph snapshot for `/home` and `/admin`."""
     request_id = resolve_request_id(request)
     payload_bytes, etag = await live_graph.get_snapshot_json_bytes_and_etag(request_id=request_id)
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "private, max-age=0, must-revalidate",
+    }
     if matches_if_none_match(request.headers.get("if-none-match"), etag):
-        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
-    return Response(content=payload_bytes, media_type="application/json", headers={"ETag": etag})
+        return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=headers)
+    return Response(content=payload_bytes, media_type="application/json", headers=headers)
 
 
 @_v2_router.get("/graph-stream")
@@ -152,12 +165,10 @@ async def stream_live_graph(
     request_id = resolve_request_id(request)
     db: Database = request.app.state.db
     settings: Settings = getattr(request.app.state, "settings", get_settings())
-    if db.is_postgres:
-        user = await asyncio.to_thread(
-            _authenticate_sse_client, request, credentials, token, access_token, db, settings
-        )
-    else:
-        user = _authenticate_sse_client(request, credentials, token, access_token, db, settings)
+    raw_token = _extract_sse_token(credentials, token, access_token)
+    user = await asyncio.to_thread(
+        _authenticate_sse_client, request, credentials, token, access_token, db, settings
+    )
 
     if is_serverless_runtime(settings):
         initial_snapshot, initial_version = await live_graph.get_snapshot_with_version(
@@ -220,8 +231,18 @@ async def stream_live_graph(
         live_graph.unsubscribe(sub.subscriber_id, request_id=request_id)
         raise
 
+    async def _is_session_still_valid() -> bool:
+        try:
+            await asyncio.to_thread(authenticate_bearer_token, raw_token, db, settings)
+            return True
+        except HTTPException:
+            return False
+        except Exception:
+            return True
+
     async def _event_stream() -> AsyncIterator[bytes]:
         last_sent_version = initial_version
+        last_session_check = time.monotonic()
         try:
             yield initial_sse
             while True:
@@ -233,6 +254,11 @@ async def stream_live_graph(
                 except asyncio.TimeoutError:
                     if await request.is_disconnected():
                         break
+                    now = time.monotonic()
+                    if (now - last_session_check) >= _SESSION_RECHECK_INTERVAL_SECONDS:
+                        last_session_check = now
+                        if not await _is_session_still_valid():
+                            break
                     hb_payload = json.dumps(
                         {"ts": datetime.now(timezone.utc).isoformat()},
                         separators=(",", ":"),
@@ -242,6 +268,12 @@ async def stream_live_graph(
 
                 if frame is None:
                     break
+
+                now = time.monotonic()
+                if (now - last_session_check) >= _SESSION_RECHECK_INTERVAL_SECONDS:
+                    last_session_check = now
+                    if not await _is_session_still_valid():
+                        break
 
                 frame_version = int(frame.get("version") or 0)
                 if frame_version <= last_sent_version:

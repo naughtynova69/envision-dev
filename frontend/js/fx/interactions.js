@@ -28,7 +28,7 @@ const MAGNETIC_PRESS_SCALE = 0.96;
 
 const ACTION_CURSOR_SELECTOR = "a, button, [data-magnetic], [role='tab'], summary";
 const TEXT_ELEMENT_SELECTOR =
-  "p, h1, h2, h3, h4, h5, h6, li, td, th, code, pre, blockquote, label, input, textarea, [contenteditable='true'], .detail-value, .qr-token-text, .card-copy, .page-subtitle, .step-desc, .alert, .field-hint, .field-error";
+  "p, h1, h2, h3, h4, h5, h6, li, td, th, code, pre, blockquote, label, input, textarea, [contenteditable='true'], .detail-value, .qr-token-text, .pass-serial-strip, .qr-caption, .card-copy, .page-subtitle, .step-desc, .alert, .field-hint, .field-error";
 const FOCUS_PAUSE_SELECTOR = "input, select, textarea, iframe";
 
 function hasActiveTextSelection() {
@@ -486,9 +486,7 @@ export function initInteractions() {
     function onPointerLeave() {
       cancelPendingTilt();
       card.style.transition = TILT_SPRING_TRANSITION;
-      card.style.transform = hasFocusedInputInside(card)
-        ? "none"
-        : `perspective(${TILT_PERSPECTIVE_PX}px) rotateX(0deg) rotateY(0deg) translateZ(0px)`;
+      card.style.transform = "";
       card.style.setProperty("--glare-opacity", "0");
     }
 

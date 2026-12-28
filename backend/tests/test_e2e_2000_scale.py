@@ -536,11 +536,11 @@ def test_e2e_2000_attendees_lifecycle_audit_mode_and_scoped_reset(tmp_path: Path
         assert reset_body["deleted_counts"]["participations"] == 60
         assert (backup_dir / reset_body["backup_filename"]).is_file()
 
-        # Root Admin + SYSTEM_RESET audit record survive reset
+        # Root Admin + SYSTEM_RESET audit record survive reset (next TOTP step t+30s, anti-replay safe)
         fresh_admin = _login(
             client,
             "admin@envision.edu",
-            totp_code=generate_totp_code(totp_secret),
+            totp_code=generate_totp_code(totp_secret, for_time=time.time() + 30),
         )
         ov_after = client.get("/api/admin/reset/overview", headers=fresh_admin).json()
         assert ov_after["counts"]["students"] == 0

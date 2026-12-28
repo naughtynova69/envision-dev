@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from ..cache import CacheService
 from ..config import Settings
 from ..db import Database
-from ..rate_limit import get_client_ip, limiter
+from ..rate_limit import get_client_ip
 from ..schemas import (
     AssignedGameItem,
     ParticipationSubmitRequest,
@@ -120,7 +120,6 @@ def list_assigned_games(
 
 @_v2_router.post("/qr/verify", response_model=QRVerifyResponse)
 @_v1_router.post("/qr/verify", response_model=QRVerifyResponse)
-@limiter.limit("30/minute")
 def verify_qr(
     request: Request,
     payload: QRVerifyRequest,
@@ -146,7 +145,6 @@ def verify_qr(
 
 @_v2_router.post("/participation", response_model=ParticipationSubmitResponse)
 @_v1_router.post("/participation", response_model=ParticipationSubmitResponse)
-@limiter.limit("60/minute")
 def record_participation(
     request: Request,
     payload: ParticipationSubmitRequest,
@@ -173,6 +171,7 @@ def record_participation(
         ip_hash=hash_ip(client_ip),
         endpoint="/api/volunteer/participation",
         live_graph_hook=_get_live_graph_hook(request),
+        skip_freeze_check=True,
     )
 
 

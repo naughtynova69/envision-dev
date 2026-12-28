@@ -26,7 +26,7 @@ from .middleware import ChallengeService, EdgeShieldMiddleware, install_error_ha
 from .otp import OTPService
 from .rate_limit import APIRateLimitMiddleware, BoundedTokenBucketShield, limiter
 from .routers import admin, auth, live, reset, students, volunteers
-from .security import get_audit_mode_state
+from .security import authenticate_bearer_token, get_audit_mode_state
 from .seed import seed_defaults, seed_demo_data
 from .services.live_graph import LiveGraphAggregator
 
@@ -254,6 +254,29 @@ def create_app(
                     health_cache["database_active"] = False
 
         redis_active = bool(cache is not None and cache.is_redis_active)
+        is_admin = False
+        auth_header = request.headers.get("authorization", "")
+        if db is not None and auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            if token:
+                try:
+                    authed = authenticate_bearer_token(token, db, cfg)
+                    is_admin = authed.role == "admin"
+                except Exception:
+                    is_admin = False
+
+        metrics_snap = ENGINE_METRICS.snapshot()
+        if is_admin:
+            metrics_payload: dict[str, Any] = metrics_snap
+        else:
+            metrics_payload = {
+                "rps_60s": metrics_snap["rps_60s"],
+                "error_rate_60s_pct": metrics_snap["error_rate_60s_pct"],
+                "slow_requests_count": metrics_snap["slow_requests_count"],
+                "route_count": len(metrics_snap["routes"]),
+                "routes": {},
+            }
+
         return {
             "status": "ok" if database_active else "degraded",
             "database": "ok" if database_active else "error",
@@ -266,7 +289,7 @@ def create_app(
             "serverless_polling": is_serverless_runtime(cfg),
             "engine": {
                 "json_backend": "orjson" if HAS_ORJSON else "stdlib",
-                "metrics": ENGINE_METRICS.snapshot(),
+                "metrics": metrics_payload,
             },
         }
 
@@ -318,11 +341,19 @@ def create_app(
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon() -> Response:
-        return Response(content=_FAVICON_SVG, media_type="image/svg+xml")
+        return Response(
+            content=_FAVICON_SVG,
+            media_type="image/svg+xml",
+            headers={
+                "Cache-Control": "public, max-age=86400, s-maxage=604800",
+                "Content-Security-Policy": "default-src 'none'",
+            },
+        )
 
     @app.get("/sw.js", include_in_schema=False)
     def service_worker() -> Response:
-        sw_path = FRONTEND_DIR / "sw.js"
+        public_sw = ROOT_DIR / "public" / "sw.js"
+        sw_path = public_sw if public_sw.is_file() else (FRONTEND_DIR / "sw.js")
         if not sw_path.is_file():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

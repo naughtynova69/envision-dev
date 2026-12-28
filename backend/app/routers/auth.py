@@ -2,24 +2,33 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
 import re
 import secrets
 import threading
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 
 from ..cache import CacheService, PUBLIC_COLLEGES_CACHE_KEY
-from ..config import Settings
+from ..config import Settings, is_serverless_runtime
 from ..db import DBConnection, Database, DuplicateRecordError
 from ..engine.session_store import SESSION_STORE
 from ..middleware import ChallengeService
 from ..services.audit_service import record_low_risk_audit_bg
 from ..otp import OTPError, OTPService
-from ..rate_limit import BoundedTokenBucketShield, get_client_ip, limiter
+from ..rate_limit import (
+    BoundedTokenBucketShield,
+    _is_ip_trusted,
+    _is_valid_ip,
+    _parse_trusted_networks,
+    _resolve_trusted_proxies_from_request,
+    get_client_ip,
+)
 from ..schemas import (
     CCCodeOption,
     ChallengeResponse,
@@ -46,12 +55,12 @@ from ..security import (
     get_db,
     get_optional_current_user,
     hash_password,
-    revoke_session,
-    revoke_session_by_refresh_token,
+    hash_refresh_token,
+    invalidate_session_cache,
     rotate_refresh_session,
     validate_college_email,
     verify_and_consume_totp,
-    verify_and_upgrade_user_password,
+    verify_password_and_rehash,
     verify_totp,
 )
 from ..seed import generate_qr_secret, generate_static_qr_code
@@ -137,10 +146,41 @@ def _hash_ip(ip: str) -> str:
     return hashlib.sha256(ip.encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
-def _is_https_request(request: Request) -> bool:
+def _is_https_request(request: Request, settings: Optional[Settings] = None) -> bool:
+    if getattr(getattr(request, "url", None), "scheme", "") == "https":
+        return True
+
     raw_proto = request.headers.get("x-forwarded-proto") or ""
     first_proto = raw_proto.split(",", 1)[0].strip().lower()
-    return request.url.scheme == "https" or first_proto == "https"
+    if first_proto != "https":
+        return False
+
+    if is_serverless_runtime(settings):
+        return True
+
+    # Allow minimal test stubs without client/scope metadata while enforcing proxy trust on real requests.
+    if settings is None and not hasattr(request, "client") and not hasattr(request, "scope"):
+        return True
+
+    proxies: Sequence[str] = (
+        tuple(settings.trusted_proxies)
+        if settings is not None
+        else _resolve_trusted_proxies_from_request(request, None)
+    )
+    if not proxies:
+        return False
+
+    peer_raw = request.client.host if getattr(request, "client", None) else ""
+    if not peer_raw and hasattr(request, "scope") and isinstance(request.scope, dict):
+        client = request.scope.get("client")
+        if client and len(client) >= 1:
+            peer_raw = str(client[0] or "")
+    peer_ip = _is_valid_ip(peer_raw)
+    if peer_ip is None:
+        return False
+
+    trust_all, networks = _parse_trusted_networks(proxies)
+    return _is_ip_trusted(peer_ip, trust_all, networks)
 
 
 def _set_refresh_cookie(
@@ -154,18 +194,22 @@ def _set_refresh_cookie(
         value=refresh_token,
         httponly=True,
         samesite="lax",
-        secure=_is_https_request(request),
+        secure=_is_https_request(request, settings),
         max_age=int(settings.refresh_exp_hours) * 3600,
         path=REFRESH_COOKIE_PATH,
     )
 
 
-def _clear_refresh_cookie(response: Response, request: Request) -> None:
+def _clear_refresh_cookie(
+    response: Response,
+    request: Request,
+    settings: Optional[Settings] = None,
+) -> None:
     response.delete_cookie(
         key=REFRESH_COOKIE_NAME,
         httponly=True,
         samesite="lax",
-        secure=_is_https_request(request),
+        secure=_is_https_request(request, settings),
         path=REFRESH_COOKIE_PATH,
     )
 
@@ -369,20 +413,22 @@ def _resolve_registration_college(
 
     gen_code = _generate_custom_college_code(norm_college)
     stored_cc = validated_cc or custom_cc
+    sp_factory = getattr(conn, "savepoint", None)
     try:
-        new_id = conn.insert_and_get_id(
-            """
-            INSERT INTO colleges (name, code, cc_code, is_custom, approved)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                norm_college,
-                gen_code,
-                stored_cc,
-                _bool_param(conn, True),
-                _bool_param(conn, True),
-            ),
-        )
+        with (sp_factory() if callable(sp_factory) else nullcontext()):
+            new_id = conn.insert_and_get_id(
+                """
+                INSERT INTO colleges (name, code, cc_code, is_custom, approved)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    norm_college,
+                    gen_code,
+                    stored_cc,
+                    _bool_param(conn, True),
+                    _bool_param(conn, True),
+                ),
+            )
         return (new_id, norm_college, gen_code, stored_cc, norm_college, custom_cc)
     except DuplicateRecordError:
         existing_after_race = conn.fetchone(
@@ -426,7 +472,6 @@ def get_auth_challenge(
 
 @_v2_router.post("/request-otp", response_model=OTPRequestResponse, status_code=status.HTTP_202_ACCEPTED)
 @_v1_router.post("/request-otp", response_model=OTPRequestResponse, status_code=status.HTTP_202_ACCEPTED)
-@limiter.limit("3/minute")
 def request_otp(
     request: Request,
     payload: OTPRequest,
@@ -526,7 +571,6 @@ def request_otp(
 
 @_v2_router.post("/verify-otp", response_model=OTPVerifyResponse)
 @_v1_router.post("/verify-otp", response_model=OTPVerifyResponse)
-@limiter.limit("10/minute")
 def verify_otp(
     request: Request,
     payload: OTPVerifyRequest,
@@ -582,7 +626,6 @@ def verify_otp(
 
 @_v2_router.post("/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
 @_v1_router.post("/register", response_model=LoginResponse, status_code=status.HTTP_201_CREATED)
-@limiter.limit("5/minute")
 def register_student(
     request: Request,
     response: Response,
@@ -634,7 +677,6 @@ def register_student(
                     expected_target=email,
                     expected_purpose="register",
                     conn=conn,
-                    allow_telegram_target=True,
                 )
             except OTPError as exc:
                 raise HTTPException(
@@ -745,7 +787,6 @@ def register_student(
 
 @_v2_router.post("/login", response_model=LoginResponse)
 @_v1_router.post("/login", response_model=LoginResponse)
-@limiter.limit("5/minute")
 def login(
     request: Request,
     response: Response,
@@ -793,12 +834,15 @@ def login(
     if user is None:
         SESSION_STORE.mark_email_absent(email)
 
-    if user is None or not bool(user["is_active"]) or not verify_and_upgrade_user_password(
-        db,
-        int(user["id"]),
-        payload.password,
-        str(user["password_hash"]),
-    ):
+    pw_ok = False
+    new_password_hash: Optional[str] = None
+    if user is not None and bool(user["is_active"]):
+        pw_ok, new_password_hash = verify_password_and_rehash(
+            payload.password,
+            str(user["password_hash"]),
+        )
+
+    if user is None or not bool(user["is_active"]) or not pw_ok:
         reason = "USER_INACTIVE" if (user is not None and not bool(user["is_active"])) else "INVALID_CREDENTIALS"
         _write_audit_log_tx(
             db,
@@ -821,27 +865,30 @@ def login(
     user_id = int(user["id"])
     user_role = str(user["role"])
     totp_secret = str(user["totp_secret"] or "").strip()
-    if totp_secret:
-        if not payload.totp_code:
-            _write_audit_log_tx(
-                db,
-                request_id=request_id,
-                actor_id=user_id,
-                actor_role=user_role,
-                action="LOGIN_FAILED",
-                entity_type="session",
-                entity_id=None,
-                outcome="failure",
-                reason_code="TOTP_REQUIRED",
-                ip_hash=ip_hash,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail={"code": "TOTP_REQUIRED", "message": "Two-factor authentication code is required"},
-            )
-        if not verify_and_consume_totp(db, user_id, totp_secret, payload.totp_code):
-            _write_audit_log_tx(
-                db,
+    if totp_secret and not payload.totp_code:
+        _write_audit_log_tx(
+            db,
+            request_id=request_id,
+            actor_id=user_id,
+            actor_role=user_role,
+            action="LOGIN_FAILED",
+            entity_type="session",
+            entity_id=None,
+            outcome="failure",
+            reason_code="TOTP_REQUIRED",
+            ip_hash=ip_hash,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "TOTP_REQUIRED", "message": "Two-factor authentication code is required"},
+        )
+
+    totp_failed = False
+    session = None
+    with db.transaction() as conn:
+        if totp_secret and not verify_and_consume_totp(conn, user_id, totp_secret, payload.totp_code or ""):
+            _write_audit_log(
+                conn,
                 request_id=request_id,
                 actor_id=user_id,
                 actor_role=user_role,
@@ -852,30 +899,40 @@ def login(
                 reason_code="INVALID_TOTP",
                 ip_hash=ip_hash,
             )
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail={"code": "INVALID_TOTP", "message": "Invalid two-factor authentication code"},
+            totp_failed = True
+        else:
+            if new_password_hash is not None:
+                conn.execute(
+                    "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                    (new_password_hash, datetime.now(timezone.utc).isoformat(), user_id),
+                )
+            session = create_session(
+                conn,
+                user_id,
+                settings,
+                ip_address=client_ip,
+                user_agent=user_agent,
+            )
+            _write_audit_log(
+                conn,
+                request_id=request_id,
+                actor_id=user_id,
+                actor_role=user_role,
+                action="LOGIN_SUCCESS",
+                entity_type="session",
+                entity_id=session.session_id,
+                outcome="success",
+                ip_hash=ip_hash,
             )
 
-    with db.transaction() as conn:
-        session = create_session(
-            conn,
-            user_id,
-            settings,
-            ip_address=client_ip,
-            user_agent=user_agent,
+    if totp_failed:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_TOTP", "message": "Invalid two-factor authentication code"},
         )
-        _write_audit_log(
-            conn,
-            request_id=request_id,
-            actor_id=user_id,
-            actor_role=user_role,
-            action="LOGIN_SUCCESS",
-            entity_type="session",
-            entity_id=session.session_id,
-            outcome="success",
-            ip_hash=ip_hash,
-        )
+    assert session is not None
+    if new_password_hash is not None:
+        _log_auth_event(logging.INFO, "password_rehash_upgraded", request_id=request_id, user_id=user_id)
 
     access_token = create_access_token(
         user_id=user_id,
@@ -903,7 +960,6 @@ def login(
 
 @_v2_router.post("/refresh", response_model=RefreshResponse)
 @_v1_router.post("/refresh", response_model=RefreshResponse)
-@limiter.limit("30/minute")
 def refresh_session(
     request: Request,
     response: Response,
@@ -985,32 +1041,67 @@ def logout(
     client_ip = get_client_ip(request, trusted_proxies=settings.trusted_proxies)
     ip_hash = _hash_ip(client_ip)
 
-    revoked_entity_id: Optional[str] = None
-    if user is not None and user.session_id:
-        revoke_session(db, user.session_id)
-        revoked_entity_id = user.session_id
-
+    actor_id: Optional[int] = user.id if user is not None else None
+    actor_role: str = user.role if user is not None else "anonymous"
+    revoked_entity_id: Optional[str] = user.session_id if (user is not None and user.session_id) else None
     raw_refresh = request.cookies.get(REFRESH_COOKIE_NAME, "").strip()
-    if raw_refresh:
-        revoke_session_by_refresh_token(db, raw_refresh)
+    sids_to_invalidate: list[str] = []
 
-    _clear_refresh_cookie(response, request)
-    _write_audit_log_tx(
-        db,
-        request_id=request_id,
-        actor_id=user.id if user is not None else None,
-        actor_role=user.role if user is not None else "anonymous",
-        action="SIGN_OUT",
-        entity_type="session",
-        entity_id=revoked_entity_id,
-        outcome="success",
-        ip_hash=ip_hash,
-    )
+    with db.transaction() as conn:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if revoked_entity_id:
+            conn.execute(
+                "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (now_iso, revoked_entity_id),
+            )
+            sids_to_invalidate.append(revoked_entity_id)
+
+        if raw_refresh:
+            token_hash = hash_refresh_token(raw_refresh)
+            row = conn.fetchone(
+                """
+                SELECT s.id AS session_id, s.user_id, s.revoked_at, u.role AS user_role
+                FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.refresh_token_hash = ?
+                """,
+                (token_hash,),
+            )
+            if row is not None:
+                refresh_sid = str(row["session_id"])
+                if actor_id is None:
+                    actor_id = int(row["user_id"])
+                    actor_role = str(row["user_role"] or "anonymous")
+                if revoked_entity_id is None:
+                    revoked_entity_id = refresh_sid
+                if row["revoked_at"] is None:
+                    conn.execute(
+                        "UPDATE sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                        (now_iso, refresh_sid),
+                    )
+                sids_to_invalidate.append(refresh_sid)
+
+        _write_audit_log(
+            conn,
+            request_id=request_id,
+            actor_id=actor_id,
+            actor_role=actor_role,
+            action="SIGN_OUT",
+            entity_type="session",
+            entity_id=revoked_entity_id,
+            outcome="success",
+            ip_hash=ip_hash,
+        )
+
+    for sid in dict.fromkeys(sids_to_invalidate):
+        invalidate_session_cache(sid, mark_revoked=True)
+
+    _clear_refresh_cookie(response, request, settings)
     _log_auth_event(
         logging.INFO,
         "sign_out",
         request_id=request_id,
-        user_id=user.id if user is not None else None,
+        user_id=actor_id,
         session_id=revoked_entity_id or "",
     )
     return LogoutResponse(signed_out=True)

@@ -9,14 +9,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
-  <link rel="stylesheet" href="/static/css/app.min.css" />
-  <link rel="stylesheet" href="/static/css/student-gz06.css" />
-  <link rel="modulepreload" href="/static/js/api.js" />
-  <link rel="modulepreload" href="/static/js/nav.js" />
-  <link rel="modulepreload" href="/static/js/qr.js" />
-  <link rel="modulepreload" href="/static/js/student.js" />
-  <link rel="modulepreload" href="/static/js/fx/boot.js" />
-  <link rel="modulepreload" href="/static/js/fx/interactions.js" />
+  <link rel="stylesheet" href="/static/css/app.min.css?v=971fa537c5" />
+  <link rel="stylesheet" href="/static/css/student-gz06.css?v=d9f270c976" />
+  <link rel="modulepreload" href="/static/js/api.js?v=1d76621dab" />
+  <link rel="modulepreload" href="/static/js/nav.js?v=c9f8f9945c" />
+  <link rel="modulepreload" href="/static/js/qr.js?v=59b7f2b239" />
+  <link rel="modulepreload" href="/static/js/student.js?v=1cce016192" />
+  <link rel="modulepreload" href="/static/js/fx/boot.js?v=89b5994df2" />
+  <link rel="modulepreload" href="/static/js/fx/interactions.js?v=029ec73423" />
   <style>
     .pass-header {
       padding-top: 0.75rem;
@@ -374,10 +374,9 @@
 
     <div class="bento-grid pass-bento-stage">
       <section
+        id="section-scanner"
         class="bento-span-7 bento-card card card-featured-primary pass-holo-card"
         aria-labelledby="qr-heading"
-        data-tilt
-        data-cursor="SCAN"
       >
         <div>
           <div class="pass-serial-strip">
@@ -393,7 +392,7 @@
 
         <div class="qr-stage">
           <div class="pass-qr-cradle">
-            <div class="qr-box">
+            <div class="qr-box" data-cursor="SCAN">
               <div id="qr-svg-container"></div>
               <div id="qr-token-text" class="qr-token-text">—</div>
             </div>
@@ -430,6 +429,7 @@
       </section>
 
       <section
+        id="section-profile"
         class="bento-span-5 bento-card card pass-identity-card"
         aria-labelledby="profile-heading"
         data-tilt
@@ -496,7 +496,7 @@
       </div>
     </div>
 
-    <section class="bento-card card pass-history-card" aria-labelledby="history-heading" data-reveal>
+    <section id="section-history" class="bento-card card pass-history-card" aria-labelledby="history-heading" data-reveal>
       <div class="kicker">03 // PERSONAL LEDGER</div>
       <div class="card-header">
         <h2 id="history-heading">My Participation History</h2>
@@ -521,8 +521,8 @@
     </section>
   </main>
 
-  <script type="module" src="/static/js/student.js"></script>
-  <script defer src="/static/js/student-gz06.js"></script>
-  <script type="module" src="/static/js/fx/boot.js"></script>
+  <script type="module" src="/static/js/student.js?v=1cce016192"></script>
+  <script defer src="/static/js/student-gz06.js?v=15cdac7303"></script>
+  <script type="module" src="/static/js/fx/boot.js?v=89b5994df2"></script>
 </body>
 </html>

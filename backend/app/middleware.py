@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import anyio
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -35,12 +36,27 @@ from .config import Settings, get_settings
 from .db import DBConnection, Database, DuplicateRecordError
 from .engine.fast_json import dumps_bytes as _fast_dumps_bytes, loads as _fast_loads
 from .engine.timing import time_phase
-from .rate_limit import BoundedTokenBucketShield, get_client_ip
+from .rate_limit import BoundedTokenBucketShield, get_client_ip, is_trusted_proxy_request
+from .security import decode_access_token
 
 logger = logging.getLogger("envision.edge")
 
 CSV_IMPORT_MAX_BODY_BYTES = 1_048_576  # 1 MB max for admin bulk CSV import
 _CSV_IMPORT_PATHS = frozenset({"/api/admin/users/import-csv", "/api/v1/admin/users/import-csv"})
+_EMAIL_KEYED_AUTH_PATHS = frozenset(
+    {
+        "/api/auth/login",
+        "/api/v1/auth/login",
+    }
+)
+_CSRF_COOKIE_AUTH_PATHS = frozenset(
+    {
+        "/api/auth/refresh",
+        "/api/v1/auth/refresh",
+        "/api/auth/logout",
+        "/api/v1/auth/logout",
+    }
+)
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 _DEFAULT_CSP = (
@@ -99,6 +115,135 @@ def _extract_scope_header(scope: Scope, name: bytes) -> Optional[str]:
         if bytes(k).lower() == target:
             return bytes(v).decode("latin-1")
     return None
+
+
+def _normalize_origin_tuple(scheme: str, netloc: str) -> tuple[str, str]:
+    s = scheme.strip().lower()
+    h = netloc.strip().lower()
+    if s == "http" and h.endswith(":80"):
+        h = h[:-3]
+    elif s == "https" and h.endswith(":443"):
+        h = h[:-4]
+    return s, h
+
+
+def _is_csrf_allowed(
+    scope: Scope,
+    settings: Settings,
+    *,
+    is_https: bool,
+    trusted_proxy: bool,
+) -> bool:
+    """Validate Origin / Sec-Fetch-Site on cookie-authenticated state-changing auth routes."""
+    sec_fetch_site = (_extract_scope_header(scope, b"sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site == "cross-site":
+        return False
+
+    origin_raw = _extract_scope_header(scope, b"origin")
+    if not origin_raw or not origin_raw.strip():
+        return True
+
+    try:
+        parsed_origin = urllib.parse.urlparse(origin_raw.strip())
+    except ValueError:
+        return False
+
+    origin_scheme, origin_netloc = _normalize_origin_tuple(
+        parsed_origin.scheme, parsed_origin.netloc
+    )
+    if origin_scheme not in {"http", "https"} or not origin_netloc:
+        return False
+
+    for allowed in settings.cors_origins:
+        clean_allowed = str(allowed).strip()
+        if not clean_allowed or clean_allowed == "*":
+            continue
+        try:
+            parsed_allowed = urllib.parse.urlparse(clean_allowed)
+        except ValueError:
+            continue
+        if _normalize_origin_tuple(parsed_allowed.scheme, parsed_allowed.netloc) == (
+            origin_scheme,
+            origin_netloc,
+        ):
+            return True
+
+    raw_host = ""
+    if trusted_proxy:
+        xfh = _extract_scope_header(scope, b"x-forwarded-host") or ""
+        if xfh:
+            raw_host = xfh.split(",", 1)[0].strip()
+    if not raw_host:
+        raw_host = (_extract_scope_header(scope, b"host") or "").strip()
+    if not raw_host:
+        server = scope.get("server")
+        if server and len(server) >= 2 and server[0]:
+            port = int(server[1])
+            default_port = 443 if is_https else 80
+            raw_host = str(server[0]) if port == default_port else f"{server[0]}:{port}"
+
+    if not raw_host:
+        return False
+
+    expected_scheme = "https" if is_https else str(scope.get("scheme") or "http").lower()
+    return _normalize_origin_tuple(expected_scheme, raw_host) == (origin_scheme, origin_netloc)
+
+
+def _extract_email_hash_from_body(body_bytes: bytes) -> Optional[str]:
+    """Safely extract and hash `email` or `target` from a bounded JSON payload."""
+    if not body_bytes:
+        return None
+    try:
+        parsed = _fast_loads(body_bytes)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    raw_val = parsed.get("email") or parsed.get("target")
+    if not isinstance(raw_val, str):
+        return None
+    clean = raw_val.strip().lower()
+    if not clean:
+        return None
+    return hashlib.sha256(clean.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+
+async def _read_bounded_body(receive: Receive, max_bytes: int) -> tuple[bytes, bool, bool, int]:
+    """Read request body chunks up to `max_bytes`; returns `(body, disconnected, too_large, size)`."""
+    buffered = bytearray()
+    more_body = True
+    disconnected = False
+    while more_body:
+        message = await receive()
+        msg_type = message.get("type")
+        if msg_type == "http.disconnect":
+            disconnected = True
+            break
+        if msg_type == "http.request":
+            chunk = message.get("body", b"")
+            if chunk:
+                buffered.extend(chunk)
+                if len(buffered) > max_bytes:
+                    return b"", disconnected, True, len(buffered)
+            more_body = bool(message.get("more_body", False))
+        else:
+            more_body = False
+    return bytes(buffered), disconnected, False, len(buffered)
+
+
+def _make_replay_receive(receive: Receive, body_bytes: bytes, disconnected: bool) -> Receive:
+    sent_to_app = False
+
+    async def _replay_receive() -> Message:
+        nonlocal sent_to_app
+        if not sent_to_app:
+            sent_to_app = True
+            if disconnected and not body_bytes:
+                return {"type": "http.disconnect"}
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        return await receive()
+
+    return _replay_receive
 
 
 def error_envelope(code: str, message: str, request_id: str) -> dict[str, Any]:
@@ -228,11 +373,48 @@ class EdgeShieldMiddleware:
         request_id = _sanitize_request_id(_extract_scope_header(scope, b"x-request-id"))
         state = scope.setdefault("state", {})
         state["request_id"] = request_id
+        state["edge_shield_active"] = bool(shield is not None and shield.enabled)
 
-        raw_proto = _extract_scope_header(scope, b"x-forwarded-proto") or ""
+        trusted_proxy = is_trusted_proxy_request(
+            scope,
+            trusted_proxies=settings.trusted_proxies,
+            allow_testclient=not settings.is_prod,
+        )
+        raw_proto = (_extract_scope_header(scope, b"x-forwarded-proto") or "") if trusted_proxy else ""
         first_proto = raw_proto.split(",", 1)[0].strip().lower()
         is_https = scope.get("scheme") == "https" or first_proto == "https"
         client_ip = get_client_ip(scope, trusted_proxies=settings.trusted_proxies)
+
+        # 0. Origin / Sec-Fetch-Site CSRF guard on cookie-authenticated auth routes
+        norm_path = _normalize_path(path)
+        if method == "POST" and norm_path in _CSRF_COOKIE_AUTH_PATHS:
+            if not _is_csrf_allowed(
+                scope,
+                settings,
+                is_https=is_https,
+                trusted_proxy=trusted_proxy,
+            ):
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "edge_shield_csrf_rejected",
+                            "request_id": request_id,
+                            "path": path,
+                            "method": method,
+                            "ip_hash": _hash_ip(client_ip),
+                        }
+                    )
+                )
+                await self._send_json_error(
+                    send,
+                    status_code=403,
+                    code="CSRF_REJECTED",
+                    message="Cross-site request rejected",
+                    request_id=request_id,
+                    path=path,
+                    is_https=is_https,
+                )
+                return
 
         # 1. Pre-parse Content-Length check (drops oversized payloads before touching FastAPI/DB)
         max_bytes = self._max_body_bytes_for_path(path, settings)
@@ -278,9 +460,99 @@ class EdgeShieldMiddleware:
                 )
                 return
 
-        # 2. In-memory anti-flood token bucket + sliding window + IP ban check
+        # Extract verified Bearer JWT subject so CGNAT users get isolated per-user buckets
+        subject_key: Optional[str] = None
+        auth_header = _extract_scope_header(scope, b"authorization")
+        if auth_header and auth_header[:7].lower() == "bearer ":
+            bearer_token = auth_header[7:].strip()
+            if bearer_token:
+                try:
+                    jwt_payload = decode_access_token(bearer_token, settings)
+                    sub_id = str(jwt_payload.get("sub") or "").strip()
+                    if sub_id:
+                        subject_key = f"user:{sub_id}"
+                        state["rate_limit_subject"] = subject_key
+                except Exception:
+                    subject_key = None
+
+        # Pre-read bounded body on email-keyed auth routes to derive `ip:<ip>:email_hash`
+        # Fast-path: skip body read/JSON parse when global burst shield is already saturated.
+        downstream_receive = receive
+        body_buffered = False
+        if (
+            shield is not None
+            and shield.enabled
+            and method == "POST"
+            and norm_path in _EMAIL_KEYED_AUTH_PATHS
+        ):
+            if shield.enable_ip_ban:
+                banned, ban_retry = shield.is_ip_banned(client_ip)
+                if banned:
+                    await self._send_json_error(
+                        send,
+                        status_code=429,
+                        code="RATE_LIMITED",
+                        message="IP temporarily banned after repeated rate-limit violations",
+                        request_id=request_id,
+                        path=path,
+                        is_https=is_https,
+                        extra_headers=[(b"retry-after", str(ban_retry).encode("ascii"))],
+                    )
+                    return
+
+            global_entry = shield._buckets.get("global:__all__")
+            global_saturated = (
+                global_entry is not None
+                and global_entry.tokens < 1.0
+                and (time.monotonic() - global_entry.last_refill) * shield.global_rule.refill_rate_per_sec < 1.0
+            )
+            if not global_saturated:
+                body_bytes, disconnected, too_large, received_bytes = await _read_bounded_body(
+                    receive, max_bytes
+                )
+                if too_large:
+                    logger.warning(
+                        json.dumps(
+                            {
+                                "event": "edge_shield_stream_payload_too_large",
+                                "request_id": request_id,
+                                "path": path,
+                                "method": method,
+                                "received_bytes": received_bytes,
+                                "max_bytes": max_bytes,
+                                "ip_hash": _hash_ip(client_ip),
+                            }
+                        )
+                    )
+                    await self._send_json_error(
+                        send,
+                        status_code=413,
+                        code="PAYLOAD_TOO_LARGE",
+                        message=f"Request body exceeds maximum allowed size ({max_bytes} bytes)",
+                        request_id=request_id,
+                        path=path,
+                        is_https=is_https,
+                    )
+                    return
+                body_buffered = True
+                downstream_receive = _make_replay_receive(receive, body_bytes, disconnected)
+                email_hash = _extract_email_hash_from_body(body_bytes)
+                if email_hash:
+                    subject_key = email_hash
+                    state["rate_limit_subject"] = f"ip:{client_ip}:{email_hash}"
+
+        # 2. In-memory anti-flood token bucket + sliding window + offloaded Redis auth sync
         if shield is not None:
-            decision = shield.check_request(ip=client_ip, path=path, method=method)
+            decision, auth_key = shield.check_request_local(
+                ip=client_ip,
+                path=path,
+                method=method,
+                subject_key=subject_key,
+            )
+            if decision.allowed and auth_key is not None and shield.has_shared_auth_cache():
+                shared = await anyio.to_thread.run_sync(shield._check_shared_auth_limit, auth_key)
+                if shared is not None and not shared[0]:
+                    decision = shield.record_shared_auth_rejection(client_ip, shared[1])
             if not decision.allowed:
                 logger.warning(
                     json.dumps(
@@ -309,62 +581,35 @@ class EdgeShieldMiddleware:
                 return
 
         # 3. Streamed/chunked body cap enforcement BEFORE FastAPI parses JSON
-        downstream_receive = receive
-        if method in {"POST", "PUT", "PATCH", "DELETE"}:
-            buffered = bytearray()
-            more_body = True
-            disconnected = False
-            while more_body:
-                message = await receive()
-                msg_type = message.get("type")
-                if msg_type == "http.disconnect":
-                    disconnected = True
-                    break
-                if msg_type == "http.request":
-                    chunk = message.get("body", b"")
-                    if chunk:
-                        buffered.extend(chunk)
-                        if len(buffered) > max_bytes:
-                            logger.warning(
-                                json.dumps(
-                                    {
-                                        "event": "edge_shield_stream_payload_too_large",
-                                        "request_id": request_id,
-                                        "path": path,
-                                        "method": method,
-                                        "received_bytes": len(buffered),
-                                        "max_bytes": max_bytes,
-                                        "ip_hash": _hash_ip(client_ip),
-                                    }
-                                )
-                            )
-                            await self._send_json_error(
-                                send,
-                                status_code=413,
-                                code="PAYLOAD_TOO_LARGE",
-                                message=f"Request body exceeds maximum allowed size ({max_bytes} bytes)",
-                                request_id=request_id,
-                                path=path,
-                                is_https=is_https,
-                            )
-                            return
-                    more_body = bool(message.get("more_body", False))
-                else:
-                    more_body = False
-
-            body_bytes = bytes(buffered)
-            sent_to_app = False
-
-            async def _replay_receive() -> Message:
-                nonlocal sent_to_app
-                if not sent_to_app:
-                    sent_to_app = True
-                    if disconnected and not body_bytes:
-                        return {"type": "http.disconnect"}
-                    return {"type": "http.request", "body": body_bytes, "more_body": False}
-                return await receive()
-
-            downstream_receive = _replay_receive
+        if not body_buffered and method in {"POST", "PUT", "PATCH", "DELETE"}:
+            body_bytes, disconnected, too_large, received_bytes = await _read_bounded_body(
+                receive, max_bytes
+            )
+            if too_large:
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "edge_shield_stream_payload_too_large",
+                            "request_id": request_id,
+                            "path": path,
+                            "method": method,
+                            "received_bytes": received_bytes,
+                            "max_bytes": max_bytes,
+                            "ip_hash": _hash_ip(client_ip),
+                        }
+                    )
+                )
+                await self._send_json_error(
+                    send,
+                    status_code=413,
+                    code="PAYLOAD_TOO_LARGE",
+                    message=f"Request body exceeds maximum allowed size ({max_bytes} bytes)",
+                    request_id=request_id,
+                    path=path,
+                    is_https=is_https,
+                )
+                return
+            downstream_receive = _make_replay_receive(receive, body_bytes, disconnected)
 
         # 4. Forward to FastAPI while injecting security headers & correlation ID
         status_code_seen = 500
@@ -456,6 +701,7 @@ class ChallengeService:
         "POW_BAD_SIGNATURE": "Proof-of-Work challenge signature is invalid",
         "POW_INVALID_NONCE": "Proof-of-Work solution nonce is invalid",
         "POW_REPLAYED": "Proof-of-Work challenge has already been used",
+        "POW_UNAVAILABLE": "Security challenge verification is temporarily unavailable; please retry",
         "TURNSTILE_FAILED": "Human verification failed; please complete the security check again",
     }
 
@@ -641,6 +887,17 @@ class ChallengeService:
                         self._used_challenges.set(replay_key, True, ttl_seconds=remaining_ttl)
                         return False, "POW_REPLAYED"
             except Exception as exc:
+                if self.settings.is_prod:
+                    logger.error(
+                        json.dumps(
+                            {
+                                "event": "pow_replay_db_unavailable",
+                                "error_type": type(exc).__name__,
+                                "error": str(exc),
+                            }
+                        )
+                    )
+                    return False, "POW_UNAVAILABLE"
                 logger.warning(
                     json.dumps(
                         {
@@ -778,7 +1035,17 @@ class ChallengeService:
             ts_ok, ts_code = self.verify_turnstile_detailed(ts_token or "", remote_ip=remote_ip)
             if ts_ok:
                 return True
-            failure_code = ts_code
+            if raise_on_failure:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail={
+                        "code": ts_code,
+                        "message": self._CHALLENGE_ERROR_MESSAGES.get(
+                            ts_code, "Human verification or Proof-of-Work challenge failed"
+                        ),
+                    },
+                )
+            return False
 
         # 2. Try stateless SHA-256 PoW fallback
         challenge_data = pow_challenge
