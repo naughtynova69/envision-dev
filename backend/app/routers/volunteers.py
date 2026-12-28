@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 
 from ..cache import CacheService
 from ..config import Settings
@@ -124,6 +124,7 @@ def list_assigned_games(
 def verify_qr(
     request: Request,
     payload: QRVerifyRequest,
+    background_tasks: BackgroundTasks,
     _: None = Depends(require_not_audit_frozen),
     user: AuthenticatedUser = Depends(require_volunteer),
     db: Database = Depends(get_db),
@@ -139,6 +140,7 @@ def verify_qr(
         settings=settings,
         request_id=request_id,
         ip_hash=hash_ip(client_ip),
+        background_tasks=background_tasks,
     )
 
 

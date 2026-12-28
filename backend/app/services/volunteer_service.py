@@ -22,7 +22,7 @@ from ..schemas import (
     VolunteerProfileResponse,
 )
 from ..security import AuthenticatedUser, enforce_not_audit_frozen
-from .audit_service import record_audit_event
+from .audit_service import record_audit_event, record_low_risk_audit_bg
 from .qr_service import record_qr_scan_and_audit, resolve_and_verify_qr
 
 logger = logging.getLogger("envision.volunteer")
@@ -260,6 +260,42 @@ def _record_assignment_rejection_audit(
         )
 
 
+def _flush_qr_verified_bg(
+    db: Database,
+    *,
+    volunteer_id: int,
+    game_id: int,
+    qr_result: Any,
+    scan_outcome: str,
+    scan_reason: str,
+    request_id: str,
+    ip_hash: str,
+    extra_details: dict[str, Any],
+) -> None:
+    try:
+        with db.transaction() as conn:
+            record_qr_scan_and_audit(
+                conn,
+                volunteer_id=volunteer_id,
+                game_id=game_id,
+                qr_result=qr_result,
+                scan_outcome=scan_outcome,
+                scan_reason=scan_reason,
+                request_id=request_id,
+                ip_hash=ip_hash,
+                extra_details=extra_details,
+            )
+    except Exception as exc:
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "qr_verified_bg_flush_failed",
+                    "error_type": type(exc).__name__,
+                }
+            )
+        )
+
+
 def verify_qr_for_game(
     db: Database,
     volunteer_id: int,
@@ -271,12 +307,14 @@ def verify_qr_for_game(
     ip_hash: str = "",
     allow_static: Optional[bool] = None,
     current_bucket: Optional[int] = None,
+    background_tasks: Any = None,
 ) -> QRVerifyResponse:
-    """Verify student QR token for an assigned game and log scan + audit events."""
+    """Verify student QR token for an assigned game; defer valid read-only audit log when enabled."""
     clean_token = (qr_token or "").strip()
 
     try:
-        with db.transaction() as conn:
+        ctx = db.connection() if background_tasks is not None else db.transaction()
+        with ctx as conn:
             game = verify_volunteer_game_assignment(
                 conn,
                 volunteer_id,
@@ -294,14 +332,25 @@ def verify_qr_for_game(
             )
 
             if not qr_res.valid:
-                record_qr_scan_and_audit(
-                    conn,
-                    volunteer_id=volunteer_id,
-                    game_id=game_id,
-                    qr_result=qr_res,
-                    request_id=request_id,
-                    ip_hash=ip_hash,
-                )
+                if background_tasks is not None:
+                    with db.transaction() as tx_conn:
+                        record_qr_scan_and_audit(
+                            tx_conn,
+                            volunteer_id=volunteer_id,
+                            game_id=game_id,
+                            qr_result=qr_res,
+                            request_id=request_id,
+                            ip_hash=ip_hash,
+                        )
+                else:
+                    record_qr_scan_and_audit(
+                        conn,
+                        volunteer_id=volunteer_id,
+                        game_id=game_id,
+                        qr_result=qr_res,
+                        request_id=request_id,
+                        ip_hash=ip_hash,
+                    )
                 return QRVerifyResponse(
                     valid=False,
                     eligible=False,
@@ -324,21 +373,36 @@ def verify_qr_for_game(
             existing_result = str(existing["result"]) if existing is not None else None
             scan_outcome = "already_participated" if already_participated else "verified"
             scan_reason = "already_participated" if already_participated else "ok"
+            extra = {
+                "eligible": not already_participated,
+                "already_participated": already_participated,
+            }
 
-            record_qr_scan_and_audit(
-                conn,
-                volunteer_id=volunteer_id,
-                game_id=game_id,
-                qr_result=qr_res,
-                scan_outcome=scan_outcome,
-                scan_reason=scan_reason,
-                request_id=request_id,
-                ip_hash=ip_hash,
-                extra_details={
-                    "eligible": not already_participated,
-                    "already_participated": already_participated,
-                },
-            )
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    _flush_qr_verified_bg,
+                    db,
+                    volunteer_id=volunteer_id,
+                    game_id=game_id,
+                    qr_result=qr_res,
+                    scan_outcome=scan_outcome,
+                    scan_reason=scan_reason,
+                    request_id=request_id,
+                    ip_hash=ip_hash,
+                    extra_details=extra,
+                )
+            else:
+                record_qr_scan_and_audit(
+                    conn,
+                    volunteer_id=volunteer_id,
+                    game_id=game_id,
+                    qr_result=qr_res,
+                    scan_outcome=scan_outcome,
+                    scan_reason=scan_reason,
+                    request_id=request_id,
+                    ip_hash=ip_hash,
+                    extra_details=extra,
+                )
 
             if already_participated:
                 return QRVerifyResponse(

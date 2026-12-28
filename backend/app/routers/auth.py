@@ -10,12 +10,14 @@ import secrets
 import threading
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 
 from ..cache import CacheService, PUBLIC_COLLEGES_CACHE_KEY
 from ..config import Settings
 from ..db import DBConnection, Database, DuplicateRecordError
+from ..engine.session_store import SESSION_STORE
 from ..middleware import ChallengeService
+from ..services.audit_service import record_low_risk_audit_bg
 from ..otp import OTPError, OTPService
 from ..rate_limit import BoundedTokenBucketShield, get_client_ip, limiter
 from ..schemas import (
@@ -704,6 +706,7 @@ def register_student(
 
     if custom_college_name:
         _invalidate_public_colleges_cache(request)
+    SESSION_STORE.clear_email_absent(email)
 
     access_token = create_access_token(
         user_id=user_id,
@@ -767,6 +770,12 @@ def login(
     email = validate_college_email(payload.email, settings=settings, block_personal_emails=False)
     request.state.rate_limit_subject = email
 
+    if SESSION_STORE.is_email_absent(email):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_CREDENTIALS", "message": "Invalid email or password"},
+        )
+
     with db.connection() as conn:
         user = conn.fetchone(
             """
@@ -780,6 +789,9 @@ def login(
             """,
             (email,),
         )
+
+    if user is None:
+        SESSION_STORE.mark_email_absent(email)
 
     if user is None or not bool(user["is_active"]) or not verify_and_upgrade_user_password(
         db,
@@ -895,6 +907,7 @@ def login(
 def refresh_session(
     request: Request,
     response: Response,
+    background_tasks: BackgroundTasks = None,  # type: ignore[assignment]
     db: Database = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
 ) -> RefreshResponse:
@@ -911,18 +924,31 @@ def refresh_session(
             detail={"code": "INVALID_REFRESH_TOKEN", "message": "Refresh token cookie is required"},
         )
 
-    rotated = rotate_refresh_session(
-        db,
-        raw_refresh,
-        settings,
-        ip_address=client_ip,
-        user_agent=user_agent,
-        request_id=request_id,
-    )
+    refresh_digest = hashlib.sha256(raw_refresh.encode("utf-8", "ignore")).hexdigest()
+    if SESSION_STORE.is_refresh_invalid(refresh_digest):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"code": "INVALID_REFRESH_TOKEN", "message": "Invalid refresh token"},
+        )
+
+    try:
+        rotated = rotate_refresh_session(
+            db,
+            raw_refresh,
+            settings,
+            ip_address=client_ip,
+            user_agent=user_agent,
+            request_id=request_id,
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            SESSION_STORE.mark_refresh_invalid(refresh_digest)
+        raise
+
     if rotated.refresh_token:
         _set_refresh_cookie(response, rotated.refresh_token, request=request, settings=settings)
-    _write_audit_log_tx(
-        db,
+
+    audit_kwargs = dict(
         request_id=request_id,
         actor_id=rotated.user.id,
         actor_role=rotated.user.role,
@@ -933,6 +959,11 @@ def refresh_session(
         ip_hash=ip_hash,
         details={"previous_session_id": rotated.previous_session_id},
     )
+    if background_tasks is not None:
+        background_tasks.add_task(record_low_risk_audit_bg, db, **audit_kwargs)
+    else:
+        _write_audit_log_tx(db, **audit_kwargs)
+
     return RefreshResponse(
         access_token=rotated.access_token,
         token_type="bearer",
@@ -1011,80 +1042,71 @@ def list_colleges(
     db: Database = Depends(get_db),
 ) -> Any:
     """Return approved colleges and active CC codes for registration dropdowns."""
+    def _load_colleges_json() -> str:
+        true_lit = _true_literal(db)
+        with db.connection() as conn:
+            college_rows = conn.fetchall(
+                f"""
+                SELECT id, name, code, cc_code, is_custom
+                FROM colleges
+                WHERE approved = {true_lit}
+                ORDER BY is_custom ASC, name ASC
+                """
+            )
+            cc_rows = conn.fetchall(
+                f"""
+                SELECT id, code, college_name, is_active
+                FROM cc_codes
+                WHERE is_active = {true_lit}
+                ORDER BY code ASC
+                """
+            )
+        fresh_payload = CollegesListResponse(
+            colleges=[
+                CollegeOption(
+                    id=int(r["id"]),
+                    name=str(r["name"]),
+                    code=str(r["code"]),
+                    cc_code=str(r["cc_code"]) if r.get("cc_code") else None,
+                    is_custom=bool(r["is_custom"]),
+                )
+                for r in college_rows
+            ],
+            cc_codes=[
+                CCCodeOption(
+                    id=int(r["id"]),
+                    code=str(r["code"]),
+                    college_name=str(r.get("college_name") or ""),
+                    is_active=bool(r["is_active"]),
+                )
+                for r in cc_rows
+            ],
+        )
+        return fresh_payload.model_dump_json()
+
     cache = getattr(request.app.state, "cache", None) if request is not None else None
-    if cache is not None and hasattr(cache, "get_str"):
-        cached_json = (
-            cache.get_str(PUBLIC_COLLEGES_CACHE_KEY, l1_ttl_seconds=15.0)
-            if isinstance(cache, CacheService)
-            else cache.get_str(PUBLIC_COLLEGES_CACHE_KEY)
+    payload_json: Optional[str] = None
+    if cache is not None and isinstance(cache, CacheService) and hasattr(cache, "get_or_load_str"):
+        payload_json = cache.get_or_load_str(
+            PUBLIC_COLLEGES_CACHE_KEY,
+            _load_colleges_json,
+            ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS,
+            l1_ttl_seconds=15.0,
+            swr_seconds=30.0,
         )
+    elif cache is not None and hasattr(cache, "get_str"):
+        cached_json = cache.get_str(PUBLIC_COLLEGES_CACHE_KEY)
         if cached_json is not None:
-            payload_bytes = cached_json.encode("utf-8")
-            etag = _weak_etag(payload_bytes)
-            cache_headers = {
-                "ETag": etag,
-                "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=86400",
-            }
-            if request is not None and _etag_matches(request.headers.get("if-none-match"), etag):
-                return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers=cache_headers)
-            if request is not None:
-                return Response(content=payload_bytes, media_type="application/json", headers=cache_headers)
-            return CollegesListResponse.model_validate_json(payload_bytes)
-
-    true_lit = _true_literal(db)
-    with db.connection() as conn:
-        college_rows = conn.fetchall(
-            f"""
-            SELECT id, name, code, cc_code, is_custom
-            FROM colleges
-            WHERE approved = {true_lit}
-            ORDER BY is_custom ASC, name ASC
-            """
-        )
-        cc_rows = conn.fetchall(
-            f"""
-            SELECT id, code, college_name, is_active
-            FROM cc_codes
-            WHERE is_active = {true_lit}
-            ORDER BY code ASC
-            """
-        )
-
-    payload = CollegesListResponse(
-        colleges=[
-            CollegeOption(
-                id=int(r["id"]),
-                name=str(r["name"]),
-                code=str(r["code"]),
-                cc_code=str(r["cc_code"]) if r.get("cc_code") else None,
-                is_custom=bool(r["is_custom"]),
-            )
-            for r in college_rows
-        ],
-        cc_codes=[
-            CCCodeOption(
-                id=int(r["id"]),
-                code=str(r["code"]),
-                college_name=str(r.get("college_name") or ""),
-                is_active=bool(r["is_active"]),
-            )
-            for r in cc_rows
-        ],
-    )
-    payload_json = payload.model_dump_json()
-    if cache is not None and hasattr(cache, "set_str"):
-        if isinstance(cache, CacheService):
-            cache.set_str(
-                PUBLIC_COLLEGES_CACHE_KEY,
-                payload_json,
-                ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS,
-                l1_ttl_seconds=15.0,
-            )
+            payload_json = cached_json
         else:
-            cache.set_str(PUBLIC_COLLEGES_CACHE_KEY, payload_json, ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS)
+            payload_json = _load_colleges_json()
+            if hasattr(cache, "set_str"):
+                cache.set_str(PUBLIC_COLLEGES_CACHE_KEY, payload_json, ttl_seconds=_PUBLIC_COLLEGES_TTL_SECONDS)
+    else:
+        payload_json = _load_colleges_json()
 
     if request is None:
-        return payload
+        return CollegesListResponse.model_validate_json(payload_json)
 
     payload_bytes = payload_json.encode("utf-8")
     etag = _weak_etag(payload_bytes)

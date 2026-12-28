@@ -1,14 +1,19 @@
-"""Pure-ASGI HTTP performance middleware: Server-Timing, static caching, and fast-path GZip."""
+"""Pure-ASGI HTTP performance middleware: multi-phase Server-Timing, static caching, GZip."""
 
 from __future__ import annotations
 
 import gzip
+import logging
 import time
-from typing import Iterable
+from typing import Iterable, Optional
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .fast_json import dumps_str
 from .metrics import ENGINE_METRICS
+from .timing import TimingLedger, reset_request_ledger, start_request_ledger
+
+logger = logging.getLogger("envision.http_engine")
 
 GZIP_MIN_BYTES = 1024
 GZIP_COMPRESS_LEVEL = 4
@@ -21,6 +26,13 @@ _EXACT_COMPRESSIBLE_TYPES = frozenset(
         b"image/svg+xml",
     }
 )
+
+
+def _normalize_route_key(method: str, scope: Scope, path: str) -> str:
+    route = scope.get("route")
+    template = getattr(route, "path", None) if route is not None else None
+    label = str(template) if template else path
+    return f"{method} {label}"
 
 
 def _accepts_gzip(headers: Iterable[tuple[bytes, bytes]]) -> bool:
@@ -97,7 +109,7 @@ def _replace_header(
 
 
 class HttpPerformanceEngineMiddleware:
-    """Pure-ASGI middleware adding Server-Timing, static Cache-Control, and fast-path GZip.
+    """Pure-ASGI middleware adding multi-phase Server-Timing, static Cache-Control, and GZip.
 
     Invariants:
     - Never sets ``Cache-Control`` on ``/api/*`` or HTML routes.
@@ -105,6 +117,8 @@ class HttpPerformanceEngineMiddleware:
       known tiny payloads (``Content-Length < 1024``).
     - Emits ``Vary: Accept-Encoding`` on compressible responses and updates
       ``Content-Length`` accurately when compressing.
+    - Emits sanitized ``Server-Timing`` phases (``db``, ``redis``, ``pw``, ``ts``,
+      ``ser``, ``cache``, ``app``) with zero SQL/secret leakage.
     """
 
     def __init__(
@@ -130,6 +144,11 @@ class HttpPerformanceEngineMiddleware:
         started = time.perf_counter() if is_api else 0.0
         accepts_gzip = method != "HEAD" and _accepts_gzip(scope.get("headers") or ())
 
+        ledger: Optional[TimingLedger] = None
+        ledger_token = None
+        if is_api:
+            ledger, ledger_token = start_request_ledger()
+
         passthrough = False
         buffering = False
         start_message: Message | None = None
@@ -138,14 +157,51 @@ class HttpPerformanceEngineMiddleware:
         body_buffer = bytearray()
         metrics_recorded = False
 
+        def _append_timing_headers(
+            headers: list[tuple[bytes, bytes]], elapsed_ms: float
+        ) -> list[tuple[bytes, bytes]]:
+            if not is_api:
+                return headers
+            if ledger is not None:
+                st_val = ledger.format_server_timing(elapsed_ms).encode("ascii", "ignore")
+                headers.append((b"server-timing", st_val))
+                if ledger.cache_status:
+                    headers.append((b"x-cache-status", ledger.cache_status.encode("ascii", "ignore")))
+            else:
+                headers.append((b"server-timing", f"app;dur={elapsed_ms:.2f}".encode("ascii")))
+            return headers
+
         def _record_api_metrics(status: int, elapsed_ms: float) -> None:
             nonlocal metrics_recorded
             if not is_api or metrics_recorded:
                 return
             metrics_recorded = True
+            route_key = _normalize_route_key(method, scope, path)
             ENGINE_METRICS.inc("http.api.requests")
             ENGINE_METRICS.inc(f"http.api.status.{status}")
             ENGINE_METRICS.observe_ms("http.api.duration_ms", elapsed_ms)
+            ENGINE_METRICS.observe_route(
+                route_key,
+                status,
+                elapsed_ms,
+                phases_ms=ledger.phases_ms if ledger is not None else None,
+            )
+            if ledger is not None:
+                over = ledger.exceeded_budgets(elapsed_ms)
+                if over:
+                    summary = ledger.to_dict(elapsed_ms)
+                    summary["exceeded"] = over
+                    ENGINE_METRICS.record_slow_request(route_key, status, summary)
+                    logger.warning(
+                        dumps_str(
+                            {
+                                "event": "http_slow_request",
+                                "route": route_key,
+                                "status": status,
+                                **summary,
+                            }
+                        )
+                    )
 
         def _finalize_headers(
             headers: list[tuple[bytes, bytes]],
@@ -161,7 +217,7 @@ class HttpPerformanceEngineMiddleware:
                 headers = _ensure_vary_accept_encoding(headers)
             if is_api:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
-                headers.append((b"server-timing", f"app;dur={elapsed_ms:.2f}".encode("ascii")))
+                headers = _append_timing_headers(headers, elapsed_ms)
             return headers, elapsed_ms
 
         async def _wrapped_send(message: Message) -> None:
@@ -219,7 +275,6 @@ class HttpPerformanceEngineMiddleware:
                     await send({**message, "headers": headers})
                     return
 
-                # Defer sending start until the body size is known for fast-path GZip.
                 buffering = True
                 start_message = message
                 if is_static and 200 <= status_code < 400 and not has_cache_control:
@@ -255,7 +310,7 @@ class HttpPerformanceEngineMiddleware:
                 elapsed_ms = 0.0
                 if is_api:
                     elapsed_ms = (time.perf_counter() - started) * 1000.0
-                    headers.append((b"server-timing", f"app;dur={elapsed_ms:.2f}".encode("ascii")))
+                    headers = _append_timing_headers(headers, elapsed_ms)
                 _record_api_metrics(status_code, elapsed_ms)
 
                 passthrough = True
@@ -275,6 +330,9 @@ class HttpPerformanceEngineMiddleware:
                 _record_api_metrics(500, elapsed_ms)
                 ENGINE_METRICS.inc("http.api.errors")
             raise
+        finally:
+            if ledger_token is not None:
+                reset_request_ledger(ledger_token)
 
 
 __all__ = [

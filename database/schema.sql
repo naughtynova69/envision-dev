@@ -356,6 +356,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_actor_created ON audit_logs(actor_id, 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action_created ON audit_logs(action, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entity ON audit_logs(entity_type, entity_id);
 
+-- Functional expression indexes matching auth.py case-insensitive lookups
+CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email));
+CREATE INDEX IF NOT EXISTS idx_cc_codes_code_upper ON cc_codes (UPPER(code));
+CREATE INDEX IF NOT EXISTS idx_colleges_name_lower_btrim ON colleges (LOWER(BTRIM(name)));
+CREATE INDEX IF NOT EXISTS idx_sessions_refresh_token_hash ON sessions (refresh_token_hash);
+CREATE INDEX IF NOT EXISTS idx_participations_student_game_valid
+    ON participations (student_id, game_id)
+    WHERE is_valid = TRUE;
+
 -- ---------------------------------------------------------------------------
 -- 8. DB-Level Immutability Triggers (audit_logs & score_adjustments)
 -- ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 from typing import Any, Iterator, Optional, Sequence
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -32,6 +33,12 @@ except ImportError:  # pragma: no cover - optional fallback if pool package miss
     PoolTimeout = None  # type: ignore[assignment,misc]
 
 logger = logging.getLogger("envision.db")
+
+try:
+    from .engine.timing import record_phase_ms as _record_phase_ms
+except ImportError:  # pragma: no cover
+    def _record_phase_ms(phase: str, elapsed_ms: float, *, count_delta: int = 1) -> None:
+        return None
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", ""})
 _BASELINE_MIGRATION_VERSION = "0001_initial_schema"
@@ -820,21 +827,36 @@ class DBConnection:
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         adapted = self._adapt_sql(sql)
+        t0 = time.perf_counter()
         try:
             cur = self.raw_conn.cursor()
             cur.execute(adapted, params)
             return cur
         except Exception as exc:
             raise _map_db_exception(exc, self.backend) from exc
+        finally:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            _record_phase_ms("db", elapsed_ms)
+            if elapsed_ms >= 50.0:
+                _log_event(
+                    logging.WARNING,
+                    "db_slow_query",
+                    backend=self.backend,
+                    duration_ms=round(elapsed_ms, 2),
+                    sql_hash=hashlib.sha256(adapted.encode("utf-8", "ignore")).hexdigest()[:12],
+                )
 
     def executemany(self, sql: str, seq_of_params: Sequence[tuple[Any, ...]]) -> Any:
         adapted = self._adapt_sql(sql)
+        t0 = time.perf_counter()
         try:
             cur = self.raw_conn.cursor()
             cur.executemany(adapted, seq_of_params)
             return cur
         except Exception as exc:
             raise _map_db_exception(exc, self.backend) from exc
+        finally:
+            _record_phase_ms("db", (time.perf_counter() - t0) * 1000.0)
 
     def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> Optional[dict[str, Any]]:
         cur = self.execute(sql, params)
@@ -897,6 +919,8 @@ class Database:
         self._pg_url = _normalize_postgres_url(database_url) if self.is_postgres else ""
         self._pg_pool: Any = None
         self._pg_tx_local = threading.local()
+        self._pg_conn_last_used: dict[int, float] = {}
+        self._pg_idle_check_seconds = 20.0
 
         if self.is_postgres:
             if psycopg is None:
@@ -923,6 +947,19 @@ class Database:
                 if max_size < min_size:
                     max_size = max(1, min_size)
                 check_fn = getattr(ConnectionPool, "check_connection", None)
+
+                def _idle_gated_check(conn: Any) -> None:
+                    now = time.monotonic()
+                    cid = id(conn)
+                    last_used = self._pg_conn_last_used.get(cid, 0.0)
+                    if last_used and (now - last_used) < self._pg_idle_check_seconds:
+                        if getattr(conn, "closed", False) or getattr(conn, "broken", False):
+                            raise RuntimeError("pooled connection is closed or broken")
+                        return
+                    if check_fn is not None:
+                        check_fn(conn)
+                    self._pg_conn_last_used[cid] = now
+
                 pool_args: dict[str, Any] = {
                     "conninfo": self._pg_url,
                     "min_size": min_size,
@@ -934,7 +971,7 @@ class Database:
                     "open": True,
                 }
                 if check_fn is not None:
-                    pool_args["check"] = check_fn
+                    pool_args["check"] = _idle_gated_check
                 self._pg_pool = ConnectionPool(**pool_args)
             else:
                 _log_event(
@@ -991,7 +1028,11 @@ class Database:
                 with self._pg_pool.connection(timeout=5.0) as raw:
                     if getattr(raw, "closed", False):
                         raise DatabaseError("Acquired closed PostgreSQL connection from pool")
-                    yield DBConnection(raw, "postgres")
+                    try:
+                        yield DBConnection(raw, "postgres")
+                    finally:
+                        if not getattr(raw, "closed", False) and not getattr(raw, "broken", False):
+                            self._pg_conn_last_used[id(raw)] = time.monotonic()
             else:
                 raw = self._connect_pg_raw()
                 try:
@@ -1019,6 +1060,9 @@ class Database:
                         if psycopg is not None and isinstance(exc, getattr(psycopg, "Error", ())):
                             raise _map_db_exception(exc, "postgres") from exc
                         raise
+                    finally:
+                        if not getattr(raw, "closed", False) and not getattr(raw, "broken", False):
+                            self._pg_conn_last_used[id(raw)] = time.monotonic()
             else:
                 raw = self._connect_pg_raw()
                 db_conn = DBConnection(raw, "postgres")

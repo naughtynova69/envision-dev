@@ -173,7 +173,11 @@ def test_engine_metrics_counters_timings_and_reset() -> None:
     assert dur["last_ms"] == 20.0
     assert dur["p95_ms"] == 20.0
     m.reset()
-    assert m.snapshot() == {"counters": {}, "timings": {}}
+    empty = m.snapshot()
+    assert empty["counters"] == {}
+    assert empty["timings"] == {}
+    assert empty["routes"] == {}
+    assert empty["slow_requests_count"] == 0
 
 
 # ---------------------------------------------------------------------------

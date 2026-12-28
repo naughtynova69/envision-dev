@@ -1,9 +1,8 @@
-"""Atomic audit logging and structured correlation helpers for Envision."""
+"""Atomic audit logging, fast orjson serialization, and optional post-response flush."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import re
 import secrets
@@ -11,7 +10,8 @@ from typing import Any, Optional
 
 from fastapi import Request
 
-from ..db import DBConnection
+from ..db import DBConnection, Database
+from ..engine.fast_json import dumps_str as _fast_dumps_str
 
 logger = logging.getLogger("envision.audit")
 
@@ -66,7 +66,7 @@ def record_audit_event(
     clean_reason_code = str(reason_code or "")[:64]
     clean_ip_hash = str(ip_hash or "")[:128]
     details_payload = details if isinstance(details, dict) else {}
-    details_json = json.dumps(details_payload, separators=(",", ":"), default=str)
+    details_json = _fast_dumps_str(details_payload)
 
     audit_id = conn.insert_and_get_id(
         """
@@ -90,7 +90,7 @@ def record_audit_event(
     )
 
     logger.info(
-        json.dumps(
+        _fast_dumps_str(
             {
                 "event": "audit_event",
                 "audit_id": audit_id,
@@ -102,8 +102,49 @@ def record_audit_event(
                 "entity_id": clean_entity_id,
                 "outcome": clean_outcome,
                 "reason_code": clean_reason_code,
-            },
-            default=str,
+            }
         )
     )
     return audit_id
+
+
+def record_low_risk_audit_bg(
+    db: Database,
+    *,
+    request_id: str,
+    actor_id: Optional[int],
+    actor_role: str,
+    action: str,
+    entity_type: str,
+    entity_id: Optional[Any],
+    outcome: str = "success",
+    reason_code: Optional[str] = None,
+    ip_hash: Optional[str] = None,
+    details: Optional[dict[str, Any]] = None,
+) -> None:
+    """Persist low-risk success telemetry (e.g., TOKEN_REFRESHED, QR_VERIFIED) post-response."""
+    try:
+        with db.transaction() as conn:
+            record_audit_event(
+                conn,
+                request_id=request_id,
+                actor_id=actor_id,
+                actor_role=actor_role,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                outcome=outcome,
+                reason_code=reason_code,
+                ip_hash=ip_hash,
+                details=details,
+            )
+    except Exception as exc:
+        logger.warning(
+            _fast_dumps_str(
+                {
+                    "event": "audit_bg_flush_failed",
+                    "action": action,
+                    "error_type": type(exc).__name__,
+                }
+            )
+        )

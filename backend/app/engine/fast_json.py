@@ -1,10 +1,16 @@
-"""High-performance JSON serialization and weak ETag utilities."""
+"""High-performance JSON serialization, FastJSONResponse, and weak ETag utilities."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+import time
+from typing import Any, Mapping, Optional
+
+from starlette.background import BackgroundTask
+from starlette.responses import Response
+
+from .timing import record_phase_ms
 
 try:
     import orjson  # type: ignore[import-not-found]
@@ -41,8 +47,31 @@ def compute_weak_etag(payload_bytes: bytes) -> str:
     return f'W/"{hashlib.sha256(payload_bytes).hexdigest()[:16]}"'
 
 
+class FastJSONResponse(Response):
+    """Starlette/FastAPI JSON response using `orjson` with `ser;dur` phase recording."""
+
+    media_type = "application/json"
+
+    def __init__(
+        self,
+        content: Any,
+        status_code: int = 200,
+        headers: Optional[Mapping[str, str]] = None,
+        media_type: Optional[str] = None,
+        background: Optional[BackgroundTask] = None,
+    ) -> None:
+        super().__init__(content, status_code, headers, media_type, background)
+
+    def render(self, content: Any) -> bytes:
+        t0 = time.perf_counter()
+        raw = dumps_bytes(content)
+        record_phase_ms("ser", (time.perf_counter() - t0) * 1000.0)
+        return raw
+
+
 __all__ = [
     "HAS_ORJSON",
+    "FastJSONResponse",
     "dumps_bytes",
     "dumps_str",
     "loads",

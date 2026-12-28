@@ -7,12 +7,21 @@ circular imports.
 
 from __future__ import annotations
 
-from .fast_json import HAS_ORJSON, compute_weak_etag, dumps_bytes, dumps_str, loads
+from .fast_json import (
+    HAS_ORJSON,
+    FastJSONResponse,
+    compute_weak_etag,
+    dumps_bytes,
+    dumps_str,
+    loads,
+)
 from .http_engine import HttpPerformanceEngineMiddleware
 from .metrics import ENGINE_METRICS, EngineMetrics
+from .timing import TimingLedger, record_cache_status, record_phase_ms, time_phase
 
 __all__ = [
     "HAS_ORJSON",
+    "FastJSONResponse",
     "dumps_bytes",
     "dumps_str",
     "loads",
@@ -20,4 +29,8 @@ __all__ = [
     "EngineMetrics",
     "ENGINE_METRICS",
     "HttpPerformanceEngineMiddleware",
+    "TimingLedger",
+    "record_cache_status",
+    "record_phase_ms",
+    "time_phase",
 ]

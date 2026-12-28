@@ -11,11 +11,17 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 from typing import Any, Callable, Optional, Sequence
 import urllib.error
 import urllib.parse
 import urllib.request
+
+try:
+    import httpx  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional fallback when httpx missing
+    httpx = None  # type: ignore[assignment]
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +33,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .cache import BoundedTTLCache
 from .config import Settings, get_settings
 from .db import DBConnection, Database, DuplicateRecordError
+from .engine.fast_json import dumps_bytes as _fast_dumps_bytes, loads as _fast_loads
+from .engine.timing import time_phase
 from .rate_limit import BoundedTokenBucketShield, get_client_ip
 
 logger = logging.getLogger("envision.edge")
@@ -462,6 +470,33 @@ class ChallengeService:
         self._hmac_key = hashlib.sha256(f"pow:{self.settings.jwt_secret}".encode("utf-8")).digest()
         self.db = db
         self._last_pow_cleanup = 0.0
+        self._ts_lock = threading.Lock()
+        self._ts_client: Any = None
+        self._ts_failures = 0
+        self._ts_open_until = 0.0
+
+    def _get_turnstile_client(self) -> Any:
+        if httpx is None:
+            return None
+        with self._ts_lock:
+            if self._ts_client is None:
+                self._ts_client = httpx.Client(
+                    timeout=httpx.Timeout(2.5, connect=1.5),
+                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=45.0),
+                    headers={"User-Agent": "Envision-Auth/1.0"},
+                )
+            return self._ts_client
+
+    def close(self) -> None:
+        """Close the shared Turnstile keep-alive HTTP client if initialized."""
+        with self._ts_lock:
+            client = self._ts_client
+            self._ts_client = None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def _sign_challenge(self, challenge_id: str, prefix: str, difficulty: int, expires_at: int) -> str:
         msg = f"{challenge_id}:{prefix}:{difficulty}:{expires_at}".encode("utf-8")
@@ -471,16 +506,15 @@ class ChallengeService:
     @staticmethod
     def pack_challenge_token(challenge: dict[str, Any]) -> str:
         """Encode a challenge payload into a compact opaque string token."""
-        raw = json.dumps(
+        raw = _fast_dumps_bytes(
             {
                 "id": challenge["challenge_id"],
                 "p": challenge["prefix"],
                 "d": int(challenge["difficulty"]),
                 "e": int(challenge["expires_at"]),
                 "s": challenge["signature"],
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
+            }
+        )
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
 
     @staticmethod
@@ -490,7 +524,7 @@ class ChallengeService:
             return None
         try:
             padded = clean + ("=" * (-len(clean) % 4))
-            data = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+            data = _fast_loads(base64.urlsafe_b64decode(padded))
             if not isinstance(data, dict):
                 return None
             if {"challenge_id", "prefix", "difficulty", "expires_at", "signature"} <= data.keys():
@@ -644,25 +678,40 @@ class ChallengeService:
     def verify_turnstile_detailed(
         self, token: str, remote_ip: Optional[str] = None
     ) -> tuple[bool, str]:
-        """Verify a Cloudflare Turnstile response token via siteverify; return (ok, code)."""
+        """Verify a Cloudflare Turnstile response token via pooled keep-alive client."""
         secret = (self.settings.turnstile_secret_key or "").strip()
         clean_token = (token or "").strip()
         if not secret or not clean_token:
             return False, "TURNSTILE_FAILED"
 
+        if time.monotonic() < self._ts_open_until:
+            return False, "TURNSTILE_FAILED"
+
         form_data: dict[str, str] = {"secret": secret, "response": clean_token}
         if remote_ip and remote_ip != "unknown":
             form_data["remoteip"] = remote_ip
-        encoded = urllib.parse.urlencode(form_data).encode("utf-8")
-        req = urllib.request.Request(
-            "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-            data=encoded,
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+
+        url = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+        with time_phase("ts"):
+            try:
+                client = self._get_turnstile_client()
+                if client is not None:
+                    resp = client.post(url, data=form_data)
+                    raw_bytes = resp.content
+                else:
+                    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+                    req = urllib.request.Request(
+                        url,
+                        data=encoded,
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=2.5) as ur:
+                        raw_bytes = ur.read()
+                body = _fast_loads(raw_bytes)
+                with self._ts_lock:
+                    self._ts_failures = 0
+                    self._ts_open_until = 0.0
                 if bool(body.get("success")):
                     return True, "OK"
                 error_codes = body.get("error-codes") or []
@@ -677,17 +726,21 @@ class ChallengeService:
                     )
                 )
                 return False, "TURNSTILE_FAILED"
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-            logger.warning(
-                json.dumps(
-                    {
-                        "event": "turnstile_verify_error",
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    }
+            except Exception as exc:
+                with self._ts_lock:
+                    self._ts_failures += 1
+                    if self._ts_failures >= 5:
+                        self._ts_open_until = time.monotonic() + 10.0
+                logger.warning(
+                    json.dumps(
+                        {
+                            "event": "turnstile_verify_error",
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        }
+                    )
                 )
-            )
-            return False, "TURNSTILE_FAILED"
+                return False, "TURNSTILE_FAILED"
 
     def verify_turnstile(self, token: str, remote_ip: Optional[str] = None) -> bool:
         """Verify a Cloudflare Turnstile response token via siteverify."""

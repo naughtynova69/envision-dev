@@ -392,6 +392,30 @@ class BoundedTokenBucketShield:
         self._strikes: OrderedDict[str, deque[float]] = OrderedDict()
         self._banned_ips: OrderedDict[str, float] = OrderedDict()
         self._target_cooldowns: OrderedDict[str, float] = OrderedDict()
+        self._cache: Any = None
+
+    def bind_cache(self, cache: Any) -> None:
+        """Bind optional Redis-backed `CacheService` for cross-worker auth rate-limit sync."""
+        with self._lock:
+            self._cache = cache
+
+    def _check_shared_auth_limit(self, auth_key: str) -> Optional[tuple[bool, int]]:
+        cache = self._cache
+        if cache is None or not getattr(cache, "is_redis_active", False):
+            return None
+        if not hasattr(cache, "incr_with_ttl"):
+            return None
+        try:
+            window_s = max(1, int(math.ceil(self.auth_rule.window_seconds)))
+            bucket_id = int(time.time()) // window_s
+            redis_key = f"envision:rl:{auth_key}:{bucket_id}"
+            count = int(cache.incr_with_ttl(redis_key, window_s + 2))
+            if count > self.auth_rule.max_requests:
+                retry_after = max(1, window_s - (int(time.time()) % window_s))
+                return False, retry_after
+            return True, 0
+        except Exception:
+            return None
 
     @classmethod
     def from_settings(cls, settings: Any, enabled: bool = True) -> "BoundedTokenBucketShield":
@@ -559,12 +583,16 @@ class BoundedTokenBucketShield:
                     banned=False,
                 )
 
-            # Auth / OTP strict IP tier
+            # Auth / OTP strict IP tier (local L1 + optional cross-worker Redis sync)
             if self._is_strict_auth_request(norm_path, method):
                 auth_key = f"auth:{clean_ip}"
                 if subject_key:
                     auth_key = f"{auth_key}:{subject_key.strip().lower()[:64]}"
                 auth_ok, auth_retry = self._consume_rule(auth_key, self.auth_rule, ts)
+                if auth_ok:
+                    shared = self._check_shared_auth_limit(auth_key)
+                    if shared is not None:
+                        auth_ok, auth_retry = shared
                 if not auth_ok:
                     just_banned = self._record_429_strike(clean_ip, ts)
                     return ShieldDecision(

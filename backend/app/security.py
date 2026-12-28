@@ -28,6 +28,7 @@ from .cache import BoundedTTLCache
 from .config import Settings, get_settings, is_serverless_runtime
 from .db import DBConnection, Database
 from .engine.session_store import SESSION_STORE
+from .engine.timing import time_phase
 
 logger = logging.getLogger("envision.security")
 
@@ -226,9 +227,10 @@ def hash_password(password: str, *, pepper: Optional[str] = None) -> str:
     if not isinstance(password, str) or not password:
         raise ValueError("Password must be a non-empty string")
     active_pepper = _resolve_password_pepper(pepper)
-    if active_pepper:
-        return f"{_PEPPER_PREFIX}{_fast_peppered_ph.hash(_apply_pepper(password, active_pepper))}"
-    return _ph.hash(password)
+    with time_phase("pw"):
+        if active_pepper:
+            return f"{_PEPPER_PREFIX}{_fast_peppered_ph.hash(_apply_pepper(password, active_pepper))}"
+        return _ph.hash(password)
 
 
 def check_needs_rehash(password_hash: str, *, pepper: Optional[str] = None) -> bool:
@@ -259,13 +261,14 @@ def verify_password(password: str, password_hash: str, *, pepper: Optional[str] 
     if not isinstance(password, str) or not password or not isinstance(password_hash, str) or not password_hash:
         return False
     try:
-        if password_hash.startswith(_PEPPER_PREFIX):
-            active_pepper = _resolve_password_pepper(pepper)
-            if not active_pepper:
-                return False
-            raw = password_hash[len(_PEPPER_PREFIX) :]
-            return bool(_fast_peppered_ph.verify(raw, _apply_pepper(password, active_pepper)))
-        return bool(_ph.verify(password_hash, password))
+        with time_phase("pw"):
+            if password_hash.startswith(_PEPPER_PREFIX):
+                active_pepper = _resolve_password_pepper(pepper)
+                if not active_pepper:
+                    return False
+                raw = password_hash[len(_PEPPER_PREFIX) :]
+                return bool(_fast_peppered_ph.verify(raw, _apply_pepper(password, active_pepper)))
+            return bool(_ph.verify(password_hash, password))
     except VerifyMismatchError:
         return False
     except (InvalidHashError, VerificationError) as exc:

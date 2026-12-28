@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from .cache import CacheService
 from .config import Settings, get_settings, is_serverless_runtime
 from .db import Database
-from .engine.fast_json import HAS_ORJSON
+from .engine.fast_json import HAS_ORJSON, FastJSONResponse
 from .engine.http_engine import HttpPerformanceEngineMiddleware
 from .engine.metrics import ENGINE_METRICS
 from .engine.session_store import SESSION_STORE
@@ -120,6 +120,7 @@ def create_app(
 
         cache = CacheService(redis_url=cfg.redis_url, default_ttl=cfg.cache_ttl_seconds)
         SESSION_STORE.bind_cache(cache)
+        shield.bind_cache(cache)
         live_graph = LiveGraphAggregator(
             db=db,
             cache=cache,
@@ -148,8 +149,13 @@ def create_app(
         try:
             yield
         finally:
+            challenge_svc = getattr(fastapi_app.state, "challenge_service", None)
+            if challenge_svc is not None and hasattr(challenge_svc, "close"):
+                challenge_svc.close()
             live_graph.close()
+            shield.bind_cache(None)
             SESSION_STORE.clear_cache()
+            cache.close()
             db.close()
             logger.info(json.dumps({"event": "app_shutdown_complete"}))
 
@@ -161,6 +167,7 @@ def create_app(
         ),
         version=cfg.app_version,
         lifespan=lifespan,
+        default_response_class=FastJSONResponse,
     )
 
     shield = BoundedTokenBucketShield.from_settings(cfg, enabled=enable_rate_limit)
@@ -200,17 +207,17 @@ def create_app(
     app.include_router(reset.router)
 
     health_cache: dict[str, Any] = {"ts": 0.0, "database_active": False, "audit_mode": {"enabled": False, "read_only_freeze": False}}
-    health_cache_ttl_s = 5.0
+    health_cache_ttl_s = 10.0
 
     @app.get("/api/health", tags=["Health"])
     @app.get("/api/v1/health", tags=["Health"])
-    def health_check(request: Request) -> dict[str, Any]:
+    def health_check(request: Request, deep: int = 0) -> dict[str, Any]:
         db: Optional[Database] = getattr(request.app.state, "db", None)
         cache: Optional[CacheService] = getattr(request.app.state, "cache", None)
         database_active = False
         storage = "uninitialized"
         audit_mode = {"enabled": False, "read_only_freeze": False}
-        use_serverless_microcache = is_serverless_runtime(cfg)
+        use_serverless_microcache = is_serverless_runtime(cfg) and not bool(deep)
 
         if db is not None:
             storage = "postgres" if db.is_postgres else "sqlite-wal"
@@ -224,19 +231,21 @@ def create_app(
                 audit_mode = dict(health_cache["audit_mode"])
             else:
                 try:
-                    # Prefer a single DB round-trip: query audit_mode directly; only ping if cache satisfied it.
-                    if cache is not None and cache.is_redis_active and SESSION_STORE.is_active:
-                        cached_audit = SESSION_STORE.get_audit_mode()
-                        if cached_audit is not None:
+                    cached_audit = (
+                        SESSION_STORE.get_audit_mode()
+                        if (cache is not None and cache.is_redis_active and SESSION_STORE.is_active and not bool(deep))
+                        else None
+                    )
+                    if cached_audit is not None:
+                        audit_mode = cached_audit
+                        if not use_serverless_microcache or not health_cache["database_active"]:
                             database_active = db.ping()
-                            audit_mode = cached_audit
                         else:
-                            audit_mode = get_audit_mode_state(db)
                             database_active = True
                     else:
                         audit_mode = get_audit_mode_state(db)
                         database_active = True
-                    if use_serverless_microcache and database_active:
+                    if database_active:
                         health_cache["ts"] = now_mono
                         health_cache["database_active"] = True
                         health_cache["audit_mode"] = dict(audit_mode)
@@ -259,6 +268,52 @@ def create_app(
                 "json_backend": "orjson" if HAS_ORJSON else "stdlib",
                 "metrics": ENGINE_METRICS.snapshot(),
             },
+        }
+
+    @app.get("/api/warm", tags=["Health"])
+    @app.get("/api/v1/warm", tags=["Health"])
+    def warm_runtime(request: Request) -> dict[str, Any]:
+        """Lightweight keep-warm hook pre-heating DB pool, Redis socket, and L1 catalog caches."""
+        db: Optional[Database] = getattr(request.app.state, "db", None)
+        cache: Optional[CacheService] = getattr(request.app.state, "cache", None)
+        warmed: list[str] = []
+        now_mono = time.monotonic()
+
+        if db is not None:
+            if not health_cache["database_active"] or (now_mono - health_cache["ts"]) >= 20.0:
+                try:
+                    audit_mode = get_audit_mode_state(db)
+                    health_cache["ts"] = now_mono
+                    health_cache["database_active"] = True
+                    health_cache["audit_mode"] = dict(audit_mode)
+                    warmed.append("db_pool")
+                except Exception:
+                    health_cache["database_active"] = False
+            else:
+                warmed.append("db_pool_cached")
+
+        if cache is not None and cache.redis_url:
+            try:
+                if cache.get_str("envision:sys:audit_mode", l1_ttl_seconds=10.0) is not None:
+                    warmed.append("redis_audit")
+                elif cache.is_redis_active:
+                    warmed.append("redis_connected")
+            except Exception:
+                pass
+
+        # Pre-warm public colleges L1 micro-cache without exposing private user data.
+        if cache is not None and db is not None:
+            try:
+                if cache.get_str("envision:public:colleges", l1_ttl_seconds=15.0) is not None:
+                    warmed.append("l1_colleges")
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "warmed": warmed,
+            "redis_active": bool(cache is not None and cache.is_redis_active),
+            "database_active": bool(health_cache["database_active"]),
         }
 
     @app.get("/favicon.ico", include_in_schema=False)

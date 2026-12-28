@@ -35,6 +35,7 @@ from .admin_service import get_winner_status
 logger = logging.getLogger("envision.live_graph")
 
 LIVE_GRAPH_CACHE_KEY = "envision:live:graph_snapshot"
+LIVE_GRAPH_GEN_KEY = "envision:live:gen"
 
 
 class LiveGraphSummaryKPIs(StrictSchema):
@@ -192,6 +193,7 @@ class LiveGraphAggregator:
         self._dirty_seq: int = 0
         self._last_refresh: float = 0.0
         self._version: int = 0
+        self._remote_gen: int = 0
         self._refresh_count: int = 0
         self._last_refresh_duration_ms: float = 0.0
         self._dropped_frames_total: int = 0
@@ -448,6 +450,8 @@ class LiveGraphAggregator:
 
         if self._cache is not None:
             try:
+                if hasattr(self._cache, "incr_with_ttl") and getattr(self._cache, "is_redis_active", False):
+                    self._remote_gen = int(self._cache.incr_with_ttl(LIVE_GRAPH_GEN_KEY, 86400))
                 self._cache.delete(LIVE_GRAPH_CACHE_KEY)
             except Exception:
                 pass
@@ -521,8 +525,21 @@ class LiveGraphAggregator:
 
         if not force and self._cache is not None and getattr(self._cache, "is_redis_active", False):
             try:
+                if hasattr(self._cache, "get_str"):
+                    remote_gen_raw = self._cache.get_str(LIVE_GRAPH_GEN_KEY, l1_ttl_seconds=1.5)
+                    if remote_gen_raw is not None:
+                        remote_gen = int(remote_gen_raw)
+                        with self._state_lock:
+                            if (
+                                remote_gen == self._remote_gen
+                                and self._snapshot_json_bytes is not None
+                                and not self._dirty
+                            ):
+                                etag = self._snapshot_etag or compute_etag(self._snapshot_json_bytes)
+                                return self._snapshot_json_bytes, etag
+                            self._remote_gen = remote_gen
                 cached = (
-                    self._cache.get_json(LIVE_GRAPH_CACHE_KEY, l1_ttl_seconds=2.0)
+                    self._cache.get_json(LIVE_GRAPH_CACHE_KEY, l1_ttl_seconds=2.0, swr_seconds=3.0)
                     if isinstance(self._cache, CacheService)
                     else self._cache.get_json(LIVE_GRAPH_CACHE_KEY)
                 )
