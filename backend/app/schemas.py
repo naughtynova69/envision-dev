@@ -763,7 +763,9 @@ class ResetExecuteRequest(StrictSchema):
 
     @field_validator("totp_code")
     @classmethod
-    def validate_totp_code(cls, v: str) -> str:
+    def validate_totp_code(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
         cleaned = v.strip().replace(" ", "")
         if not cleaned.isdigit() or len(cleaned) != 6:
             raise ValueError("totp_code must be a 6-digit code")
