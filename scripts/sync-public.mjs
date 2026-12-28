@@ -63,8 +63,8 @@ async function build() {
   writeFileSync(path.join(FRONTEND, "css", "app.min.css"), minBundle.code, "utf8");
   writeFileSync(path.join(PUBLIC_STATIC, "css", "app.min.css"), minBundle.code, "utf8");
 
-  // Also emit minified individual CSS files in public/ for direct compatibility
-  for (const name of [...CSS_BUNDLE_ORDER, ...EXTRA_CSS_FILES]) {
+  // Emit only page-scoped standalone CSS files (tokens/styles/motion/theme-override are already inside app.min.css)
+  for (const name of EXTRA_CSS_FILES) {
     const srcCss = path.join(FRONTEND, "css", name);
     if (!existsSync(srcCss)) continue;
     const raw = readFileSync(srcCss, "utf8");
