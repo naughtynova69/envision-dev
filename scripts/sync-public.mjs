@@ -19,12 +19,13 @@ const HTML_PAGES = [
   "reset.html",
 ];
 
-const CSS_BUNDLE_ORDER = ["tokens.css", "styles.css", "motion.css"];
+const CSS_BUNDLE_ORDER = ["tokens.css", "styles.css", "motion.css", "theme-override.css"];
+const EXTRA_CSS_FILES = ["vip-pass.css", "intro.css", "student-gz06.css"];
 
 const FAVICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
-  '<rect width="32" height="32" rx="6" fill="#050507"/>' +
-  '<path d="M8 8h16v4H12v3h10v3H12v2h12v4H8z" fill="#CCFF00"/>' +
+  '<rect width="32" height="32" rx="6" fill="#070404"/>' +
+  '<path d="M8 8h16v4H12v3h10v3H12v2h12v4H8z" fill="#FF3D00"/>' +
   "</svg>";
 
 function walkFiles(dir) {
@@ -63,8 +64,10 @@ async function build() {
   writeFileSync(path.join(PUBLIC_STATIC, "css", "app.min.css"), minBundle.code, "utf8");
 
   // Also emit minified individual CSS files in public/ for direct compatibility
-  for (const name of CSS_BUNDLE_ORDER) {
-    const raw = readFileSync(path.join(FRONTEND, "css", name), "utf8");
+  for (const name of [...CSS_BUNDLE_ORDER, ...EXTRA_CSS_FILES]) {
+    const srcCss = path.join(FRONTEND, "css", name);
+    if (!existsSync(srcCss)) continue;
+    const raw = readFileSync(srcCss, "utf8");
     const min = await transform(raw, { loader: "css", minify: true });
     writeFileSync(path.join(PUBLIC_STATIC, "css", name), min.code, "utf8");
   }

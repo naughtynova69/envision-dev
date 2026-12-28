@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#050507" />
+  <meta name="theme-color" content="#070404" />
   <meta name="description" content="Envision 2026 — Inter-college competition platform with rotating HMAC-SHA256 QR passes, booth verification, and real-time telemetry." />
   <title>Envision 2026 — Inter-College Competition Platform</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.ico" />
@@ -12,6 +12,8 @@
   <link rel="preload" as="style" data-async-font href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" />
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@400;500;700&family=Syne:wght@700;800&display=swap" /></noscript>
   <link rel="stylesheet" href="/static/css/app.min.css" />
+  <link rel="stylesheet" href="/static/css/vip-pass.css" />
+  <link rel="stylesheet" href="/static/css/intro.css" />
   <link rel="modulepreload" href="/static/js/api.js" />
   <link rel="modulepreload" href="/static/js/login.js" />
   <link rel="modulepreload" href="/static/js/fx/boot.js" />
@@ -496,7 +498,54 @@
     }
   </style>
 </head>
-<body data-cinematic-loader="true">
+<body data-cinematic-loader="false" class="env-intro-active">
+  <!-- CSI x TSDC 4-Panel Molten Entry Sequence (from frontend-dev-molten) -->
+  <div id="env-intro" class="env-intro" role="presentation" aria-label="CSI cross TSDC presents Envision 2026">
+    <div class="env-intro-plate env-intro-plate--tl"></div>
+    <div class="env-intro-plate env-intro-plate--tr"></div>
+    <div class="env-intro-plate env-intro-plate--bl"></div>
+    <div class="env-intro-plate env-intro-plate--br"></div>
+    <div class="env-intro-tape env-intro-tape--top" aria-hidden="true"></div>
+    <div class="env-intro-tape env-intro-tape--bottom" aria-hidden="true"></div>
+    <div class="env-intro-reticle" aria-hidden="true"></div>
+    <svg class="env-intro-cracks" viewBox="0 0 1200 700" preserveAspectRatio="none" aria-hidden="true">
+      <path d="M600 350 L540 285 L495 300 L420 200 L355 210 L260 110 L170 90 L70 0" stroke="#FFD60A" stroke-width="2.5" fill="none" />
+      <path d="M600 350 L665 270 L725 280 L810 185 L895 195 L990 100 L1115 45 L1200 0" stroke="#FF3D00" stroke-width="2.5" fill="none" />
+      <path d="M600 350 L520 420 L465 405 L380 510 L290 500 L185 615 L75 700" stroke="#FF3D00" stroke-width="2.5" fill="none" />
+      <path d="M600 350 L685 430 L740 420 L835 520 L920 505 L1035 610 L1145 700" stroke="#FFD60A" stroke-width="2.5" fill="none" />
+      <path d="M600 350 L460 345 L390 365 L250 340 L120 360 L0 350" stroke="#FF8C00" stroke-width="2.2" fill="none" />
+      <path d="M600 350 L745 355 L825 330 L965 360 L1085 335 L1200 350" stroke="#FF1744" stroke-width="2.2" fill="none" />
+    </svg>
+    <canvas id="env-intro-sparks" aria-hidden="true"></canvas>
+    <div class="env-intro-shockwave env-intro-shockwave--one"></div>
+    <div class="env-intro-shockwave env-intro-shockwave--two"></div>
+    <div class="env-intro-shockwave env-intro-shockwave--three"></div>
+    <div class="env-intro-slash env-intro-slash--a"></div>
+    <div class="env-intro-slash env-intro-slash--b"></div>
+    <div class="env-intro-flash"></div>
+    <div class="env-intro-core">
+      <div class="env-intro-eyebrow">BREACHING // ARENA 2026</div>
+      <div class="env-intro-lockup">
+        <span class="env-intro-word env-intro-word--left" data-text="CSI">CSI</span>
+        <span class="env-intro-x" aria-hidden="true">&times;</span>
+        <span class="env-intro-word env-intro-word--right" data-text="TSDC">TSDC</span>
+      </div>
+      <div class="env-intro-sub">PRESENTS <span>//</span> ENVISION 2026</div>
+      <div class="env-intro-meter">
+        <div class="env-intro-meter-track">
+          <div id="env-intro-meter-fill" class="env-intro-meter-fill"></div>
+        </div>
+        <div class="env-intro-meter-meta">
+          <span>BREACH CHARGE</span>
+          <span id="env-intro-pct">00%</span>
+        </div>
+      </div>
+    </div>
+    <button id="env-intro-skip" class="env-intro-skip" type="button">Skip Intro [ESC]</button>
+  </div>
+  <div class="env-scroll-progress" aria-hidden="true">
+    <div id="env-scroll-progress-bar" class="env-scroll-progress-bar"></div>
+  </div>
   <a href="#main-content" class="skip-link">Skip to main content</a>
 
   <canvas id="hero-webgl-canvas" data-webgl-mode="hero" aria-hidden="true"></canvas>
@@ -845,6 +894,8 @@
   </footer>
 
   <script type="module" src="/static/js/login.js"></script>
+  <script type="module" src="/static/js/effects3d.js"></script>
+  <script defer src="/static/js/intro.js"></script>
   <script type="module" src="/static/js/fx/boot.js"></script>
 </body>
 </html>

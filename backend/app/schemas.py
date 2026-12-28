@@ -283,6 +283,30 @@ class AssignedGameItem(StrictSchema):
     participant_points: int = 5
 
 
+class AdminGameItem(AssignedGameItem):
+    is_active: bool = True
+    volunteer_count: int = 0
+    participation_count: int = 0
+
+
+class AdminGameCreateRequest(StrictSchema):
+    name: str = Field(..., min_length=2, max_length=120)
+    category: str = Field(default="General", max_length=60)
+    description: str = Field(default="", max_length=500)
+    winner_points: int = Field(default=10, ge=0, le=1000)
+    participant_points: int = Field(default=5, ge=0, le=1000)
+    is_active: bool = True
+
+
+class AdminGameUpdateRequest(StrictSchema):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    category: Optional[str] = Field(default=None, max_length=60)
+    description: Optional[str] = Field(default=None, max_length=500)
+    winner_points: Optional[int] = Field(default=None, ge=0, le=1000)
+    participant_points: Optional[int] = Field(default=None, ge=0, le=1000)
+    is_active: Optional[bool] = None
+
+
 class VolunteerProfileResponse(StrictSchema):
     id: int
     full_name: str
